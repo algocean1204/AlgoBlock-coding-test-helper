@@ -1482,10 +1482,12 @@ def pinned_connect(conn: http.client.HTTPConnection, ips: list[str], tls: bool, 
             if at == len(ips) - 1:
                 raise
     conn.raw = conn.sock = sock  # 마감 타이머가 끊을 소켓(응답이 연결을 넘겨받으면 conn.sock은 None이 된다). close()도 닫을 수 있게 바로 둔다
+    if tls:  # 감싸면 원래 소켓은 떼어진다: 감싼 소켓을 끊을 소켓으로 두고, 그다음에 인증서를 주고받는다(그 사이 마감이 와도 끊긴다)
+        conn.raw = conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=conn.host, do_handshake_on_connect=False)
     if late.is_set():
         raise TimeoutError
     if tls:
-        conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=conn.host)
+        conn.sock.do_handshake()
 
 
 def cut_off(conn: http.client.HTTPConnection, late: threading.Event) -> None:
@@ -1493,7 +1495,7 @@ def cut_off(conn: http.client.HTTPConnection, late: threading.Event) -> None:
     late.set()
     try:
         if getattr(conn, "raw", None) is not None:
-            conn.raw.shutdown(socket.SHUT_RDWR)
+            socket.socket.shutdown(conn.raw, socket.SHUT_RDWR)  # TLS 소켓이어도 TLS 닫기 인사 없이 연결 자체를 끊는다
     except OSError:
         pass
 

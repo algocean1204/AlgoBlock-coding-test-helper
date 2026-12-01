@@ -3421,19 +3421,20 @@ def figure_fetch() -> None:
             assert call("/api/figures/fetch", url=f"http://pin.test:{site.server_port}/a.png")[1]["data"].startswith("data:image/png")
         assert asked == ["pin.test"] and seen[-1]["Host"] == f"pin.test:{site.server_port}", (asked, seen[-1])
         # 이름이 여러 주소로 풀리고 앞 주소가 먹통이어도 마감(1초)을 넘기지 않는다: 뒤 주소의 흘리는 서버, 먹통 주소 다섯
-        dead, connect = "198.51.100.7", socket.create_connection
+        deads, connect = [f"198.51.100.{n}" for n in range(7, 12)], socket.create_connection
+        dead = deads[0]
 
         def slow_connect(address, timeout=None, *args, **kwargs):
-            if address[0] == dead:
+            if address[0] in deads:
                 time.sleep(timeout or 0)
                 raise TimeoutError
             return connect(address, timeout, *args, **kwargs)
 
         def many(host, port, *args, **kwargs):
-            ips = {"mixed.test": [dead, "127.0.0.1"], "dead.test": [dead] * 5}.get(host)
+            ips = {"mixed.test": [dead, "127.0.0.1"], "dead.test": deads, "tls.test": ["127.0.0.1"]}.get(host)
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port)) for ip in ips] if ips else real(host, port, *args, **kwargs)
 
-        with patch.object(server, "public_ip", lambda ip: ip in ("127.0.0.1", dead)), patch.object(socket, "getaddrinfo", many), patch.object(socket, "create_connection", slow_connect):
+        with patch.object(server, "public_ip", lambda ip: ip == "127.0.0.1" or ip in deads), patch.object(socket, "getaddrinfo", many), patch.object(socket, "create_connection", slow_connect):
             for url in (f"http://mixed.test:{site.server_port}/drip", f"http://dead.test:{site.server_port}/a.png"):
                 began = time.monotonic()
                 try:
@@ -3442,6 +3443,36 @@ def figure_fetch() -> None:
                 except server.Refuse as exc:
                     assert exc.status == 502, (url, str(exc))
                 assert time.monotonic() - began < 2.5, (url, time.monotonic() - began)
+        # https: 인증서를 주고받은 뒤 머리글·본문을 조금씩 흘리는 서버도 마감에 끊는다(TLS 소켓은 원래 소켓을 떼어 가므로 감싼 소켓을 끊어야 한다).
+        # 시험 때만 하루짜리 자체 서명 인증서를 만든다(저장소에 두지 않는다). openssl이 없으면 건너뛴다
+        openssl, keys = shutil.which("openssl"), Path(tempfile.mkdtemp(prefix="algoblock-tls-"))
+        made = openssl is not None and subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(keys / "k.pem"), "-out", str(keys / "c.pem"),
+                                                       "-days", "1", "-subj", "/CN=tls.test", "-addext", "subjectAltName=DNS:tls.test"], capture_output=True).returncode == 0
+        if not made:
+            shutil.rmtree(keys, ignore_errors=True)
+            print("openssl로 시험 인증서를 만들지 못해 https 그림 받기 시험은 건너뜀")
+        else:
+            import ssl
+            secure = Serve(("127.0.0.1", 0), Site)
+            secure.handle_error = lambda *args: None
+            side = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            side.load_cert_chain(keys / "c.pem", keys / "k.pem")
+            secure.socket = side.wrap_socket(secure.socket, server_side=True)
+            threading.Thread(target=secure.serve_forever, daemon=True).start()
+            trusted = ssl.create_default_context(cafile=str(keys / "c.pem"))
+            with patch.object(ssl, "create_default_context", lambda *args, **kwargs: trusted), patch.object(socket, "getaddrinfo", many):
+                assert call("/api/figures/fetch", url=f"https://tls.test:{secure.server_port}/a.png")[1]["data"].startswith("data:image/png")
+                for path in ("/drip", "/slowhead"):
+                    began = time.monotonic()
+                    try:
+                        call("/api/figures/fetch", url=f"https://tls.test:{secure.server_port}{path}")
+                        raise AssertionError(f"https {path}: 거절해야 한다")
+                    except server.Refuse as exc:
+                        assert exc.status == 502, (path, str(exc))
+                    assert time.monotonic() - began < 2.5, ("https", path, time.monotonic() - began)
+            secure.shutdown()
+            secure.server_close()
+            shutil.rmtree(keys, ignore_errors=True)
     site.shutdown()
     site.server_close()
     assert server.public_ip("8.8.8.8") and server.public_ip("2001:4860:4860::8888") and not server.public_ip("100.64.0.1") and not server.public_ip("fe80::1%en0")
