@@ -3481,6 +3481,40 @@ def figure_fetch() -> None:
     assert server.public_ip("64:ff9b::808:808")  # NAT64로 담은 인터넷 주소는 받는다
 
 
+def example_reread() -> None:
+    """정석 풀이가 예시를 끝내 통과하지 못하면(examples_failed) 원본 이미지에서 표만 다시 읽어 지금 예시와 견주고, 다른 예시를 확인이 필요한 곳에 더한다.
+    예시는 바꾸지 않는다. 같으면 그렇다고 한 줄. 원본 이미지가 없거나 표준 입출력 문제면 모델을 부르지 않는다. 엔진에는 글에 나온 차례의 그림 경로를 준다."""
+    png = {"name": "p.png", "data": b64(b"\x89PNG\r\n\x1a\nshot")}
+    text = "정수 a, b의 합을 return 하도록 solution 함수를 완성하세요.\n![그림 2](fig:2)\n![그림 1](fig:1)\n![그림 9](fig:9)\n\n제한사항\n- 1 이상 100 이하"
+    figure = b64(b"\x89PNG\r\n\x1a\nfig")
+    cases = [{"input": "[1, 2]", "expected": "3"}, {"input": "[5, 5]", "expected": "11"}]
+    pid = call("/api/problems/new", title="합", text=text, cases=cases, files=[png], figures=[{"n": 1, "data": figure}, {"n": 2, "data": figure}])[1]["id"]
+    assert server.problem_shape(pid, "python")["figures"] == [str(server.FIGURES / pid / "2.png"), str(server.FIGURES / pid / "1.png")]  # 글의 차례, 없는 9는 빼고
+    failed = {"verified": "none", "examples_failed": True, "why": "AI가 쓴 풀이가 공개 예시를 통과하지 못했어요.", "doubts": [{"where": "예시 2", "note": "기대 결과와 풀이가 맞지 않음"}]}
+    table = lambda rows: {"tables": [{"rows": [{"cells": ["a", "b", "result"]}] + [{"cells": row} for row in rows]}]}  # noqa: E731
+    fake = FakeLlm({"ingest.tables": [table([["1", "2", "3"], ["5", "5", "10"]])]})
+    with use_llm(fake):
+        server.cross_done(pid, failed)
+    assert [c["task"] for c in fake.calls] == ["ingest.tables"] and fake.calls[0]["images"] == [b"\x89PNG\r\n\x1a\nshot"], fake.calls
+    doubts = server.PROBLEMS[pid].check["doubts"]
+    assert doubts[1:] == [{"where": "예시 2", "note": "원본을 다시 읽으니 기대 결과가 달라 보여요. 지금: 11, 원본: 10. 원본과 견줘 고쳐 주세요."}], doubts
+    assert [case["expected"] for case in server.PROBLEMS[pid].cases if not case.get("made")] == ["3", "11"]  # 예시는 바꾸지 않는다
+    with use_llm(FakeLlm({"ingest.tables": [table([["1", "2", "3"], ["5", "5", "11"]])]})):
+        server.cross_done(pid, failed)
+    assert server.PROBLEMS[pid].check["doubts"][1:] == [{"where": "예시", "note": "원본을 다시 읽어도 예시는 같아요. AI가 문제(그림의 규칙 포함)를 잘못 이해했을 수 있어요."}]
+    with use_llm(FakeLlm({"ingest.tables": [table([["5", "4", "9"]])]})):  # 예시 수가 다르면 입력이 같은 것끼리만 견준다(없으면 말하지 않는다)
+        server.cross_done(pid, failed)
+    assert server.PROBLEMS[pid].check["doubts"][1:] == [{"where": "예시", "note": "원본을 다시 읽어도 예시는 같아요. AI가 문제(그림의 규칙 포함)를 잘못 이해했을 수 있어요."}]
+    plain = call("/api/problems/new", title="합 둘", text=text + " (둘)", cases=cases)[1]["id"]
+    fake = FakeLlm({})
+    with use_llm(fake):
+        server.cross_done(plain, failed)  # 원본 이미지가 없다
+        server.cross_done(pid, {**failed, "examples_failed": False})
+    assert fake.calls == [] and server.PROBLEMS[plain].check["doubts"] == failed["doubts"]
+    for one in (pid, plain):
+        call("/api/problems/delete", id=one)
+
+
 def color_tokens() -> None:
     """화면 색: 라이트는 :root, 다크는 :root[data-scheme="dark"] 한 벌. 부품 규칙에는 색 값을 박지 않는다."""
     import re
@@ -5625,6 +5659,7 @@ def main() -> None:
     newest_models()
     read_check()
     figure_store()
+    example_reread()
     figure_fetch()
     cross_cases()
     way_saved()

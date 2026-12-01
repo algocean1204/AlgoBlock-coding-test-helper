@@ -8,6 +8,9 @@ from ..common.solution import solution_of
 from ..debug.rules import numbered
 from ..knowledge.ontology import pattern_list, size_table, skill_list, technique_list
 from ..llm import cached_user
+
+FIGURE_NOTE = ("문제 글의 그림 줄(![그림 n](fig:n)) 자리의 그림을 그림 1부터 글에 나온 차례로 붙였다. 그림에만 있는 규칙(배치, 움직임, 예시가 바뀌는 과정)도 문제의 일부다. "
+               "글과 그림을 함께 보고 푼다.")
 from ..state import LabeledSolved, MainState, Solved
 
 GUIDE = (Path(__file__).with_name("guide.md")).read_text(encoding="utf-8")  # 참고용. 지켜야 하는 것은 rules.py만
@@ -118,6 +121,8 @@ def solve_messages(state: MainState, retry: str = "", given: str = "") -> list[d
         size_table(),
         f"전략: {SOLVE_STRATEGY[strategy]}",
     ]
+    if ctx.figures:
+        lines.insert(1, FIGURE_NOTE)
     if strategy == "keep_flow":
         lines.append(f"사용자 코드:\n{ctx.direct_code}")
     if strategy == "follow":
@@ -210,12 +215,13 @@ ONE_INPUT = {
 }
 
 
-def brute_messages(problem_text: str, mode: str) -> list[dict]:
+def brute_messages(problem_text: str, mode: str, figures: int = 0) -> list[dict]:
     """단순 풀이: 정의를 그대로 옮긴 느린 풀이. 정답 풀이를 작은 입력에서 대조하는 데만 쓴다."""
     system = ("너는 코딩테스트 문제를 정의 그대로 푸는 검산자다. 빠르기는 상관없다. 틀릴 여지가 없는 가장 단순한 방법으로 푼다. "
               "이 코드는 다른 풀이를 작은 입력에서 대조하는 데만 쓰이고 사용자에게 보이지 않는다.")
     lines = [
         f"문제:\n{problem_text}",
+        *([FIGURE_NOTE] if figures else []),
         f"python 코드를 {SHAPE[mode]}",
         "모든 경우를 다 해 보거나 문제 글의 규칙을 한 줄씩 그대로 옮긴다. 정렬 뒤 고르기, 이분탐색, 점화식 같은 영리한 방법을 쓰지 않는다. "
         "작은 입력(길이 8 이하, 값 20 이하쯤)에서 1초 안에 끝나면 된다. 입력으로 받은 값을 바꾸지 않는다. 파일·네트워크·외부 모듈을 쓰지 않는다.",
@@ -224,11 +230,12 @@ def brute_messages(problem_text: str, mode: str) -> list[dict]:
     return [{"role": "system", "content": system}, cached_user(lines, 1)]
 
 
-def maker_messages(problem_text: str, mode: str) -> list[dict]:
+def maker_messages(problem_text: str, mode: str, figures: int = 0) -> list[dict]:
     """케이스 생성기: 작은 무작위·경계·함정·큰 입력을 만드는 파이썬 코드와, 생성된 입력을 앱이 규칙으로 검사할 제한사항."""
     system = "너는 코딩테스트 문제의 테스트 입력을 만드는 출제자다. 답은 쓰지 않고 입력만 만든다. 모든 입력은 문제의 제한사항을 지킨다."
     lines = [
         f"문제:\n{problem_text}",
+        *([FIGURE_NOTE] if figures else []),
         "python 코드 하나에 함수 small(), edge(), tricky(), large()를 쓴다. 저마다 입력의 목록을 돌려준다. 난수는 random 모듈만 쓰고 씨앗은 정하지 않는다(앱이 정한다). "
         "파일·네트워크·외부 모듈을 쓰지 않는다. 함수를 부르는 코드는 쓰지 않는다(앱이 붙인다).",
         ONE_INPUT[mode],

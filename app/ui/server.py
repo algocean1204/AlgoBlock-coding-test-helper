@@ -61,9 +61,10 @@ from tutor.save.respond import blocks_body, shown_count  # noqa: E402
 from tutor.ingest import IngestError, ocr_doubts, outline, read_pages, reread  # noqa: E402
 from tutor.ingest.figures import FIG_LINE  # noqa: E402
 from tutor.ingest.files import split_files  # noqa: E402
+from tutor.ingest.tables import PageTables, table_messages  # noqa: E402
 from tutor.eval.scenarios import all_scenarios  # noqa: E402
 from tutor.knowledge.ontology import PITFALL_GROUPS, PITFALLS, TECHNIQUES, pitfall_text, technique_name, techniques_of  # noqa: E402
-from tutor.llm import LlmNotConfigured, themes, use_llm  # noqa: E402
+from tutor.llm import LlmError, LlmNotConfigured, llm, model_name, themes, use_llm  # noqa: E402
 from tutor.state import Solution  # noqa: E402
 from tutor.store.sqlite import now  # noqa: E402
 
@@ -456,7 +457,17 @@ def problem_shape(pid: str, language: str) -> dict:
     그리고 이 언어에서 증명된 언어 함정(틀린 곳 찾기가 실패와 맞는 것을 고른다. 기본 문제만, 없으면 빈 목록)."""
     p = PROBLEMS.get(pid)
     traps = ((BUILTIN.get(pid) or {}).get("traps") or {}).get(language, [])
-    return {} if p is None else {"mode": p.mode, "starter": starter_of(p, language), "many_answers": getattr(p, "many_answers", False) is True, "traps": traps}
+    return {} if p is None else {"mode": p.mode, "starter": starter_of(p, language), "many_answers": getattr(p, "many_answers", False) is True, "traps": traps,
+                                 "figures": figure_paths(pid, p.text)}
+
+
+MODEL_FIGURES = 20  # 풀이 모델에 붙이는 그림 수 상한(그림 하나가 모델 입력 수백~수천 토큰이다)
+
+
+def figure_paths(pid: str, text: str) -> list[str]:
+    """문제 글에 나온 차례의 보관한 그림 파일 경로(엔진이 풀이 모델에 붙인다). 같은 그림은 한 번, 앞에서부터 MODEL_FIGURES개."""
+    saved = set(figure_list(pid))
+    return [str(FIGURES / pid / f"{n}.png") for n in dict.fromkeys(int(n) for n in FIG_LINE.findall(text)) if n in saved][:MODEL_FIGURES]
 
 
 def cross_mode(pid: str) -> str | None:
@@ -501,10 +512,57 @@ def cross_run(pid: str, code: str, brute: str, maker: str, bounds: list, gen: in
 
 
 def cross_done(pid: str, verdict: dict, gen: int | None = None) -> None:
-    """대조 결과(검증, 쓴 호출 수와 급, 확인이 필요한 곳, 까닭)를 문제에 남긴다. 다음에 열 때 다시 대조하지 않는다. gen은 cross_run과 같다."""
+    """대조 결과(검증, 쓴 호출 수와 급, 확인이 필요한 곳, 까닭)를 문제에 남긴다. 다음에 열 때 다시 대조하지 않는다. gen은 cross_run과 같다.
+    정석 풀이가 예시를 끝내 통과하지 못했으면(examples_failed) 원본 이미지에서 예시를 다시 읽어 견준 결과를 확인이 필요한 곳에 더한다."""
+    if verdict.get("examples_failed"):
+        verdict = {**verdict, "doubts": [*(verdict.get("doubts") or []), *reread_examples(pid)]}
     with FILE_LOCK_ROWS:
         if gen is None or GEN[pid] == gen:
             set_row(pid, check={**verdict, "at": now()}, pending=None)
+
+
+def reread_examples(pid: str) -> list[dict]:
+    """원본 이미지에서 표만 다시 읽어(이미지마다 모델 1회, task ingest.tables) 지금 예시와 견준다. 예시는 바꾸지 않고 다른 곳을 [{where, note}]로 낸다.
+    다시 읽은 예시 수가 같으면 차례로, 다르면 입력이 같은 것끼리 견준다. 다른 곳이 없으면 그렇다고 한 줄 낸다(풀이가 문제를 잘못 이해했을 수 있다).
+    함수 방식(입출력 예 표)의 등록 문제만. 원본 이미지가 없거나 표를 하나도 읽지 못하면 []."""
+    p = PROBLEMS.get(pid)
+    if p is None or p.mode != "function" or not OWN_ID.fullmatch(pid):
+        return []
+    shown = [case for case in p.cases if case.get("kind", "example") == "example" and not case.get("made")]
+    found = []
+    for asset in assets(pid):
+        file = ASSETS / pid / f"{asset.get('n', 0):02d}.{asset.get('type')}"
+        if asset.get("type") not in ("png", "jpg", "jpeg", "webp", "gif") or not file.is_file():
+            continue
+        try:
+            got = llm(model_name()).use(table_messages(), PageTables, images=[file.read_bytes()], task="ingest.tables")
+        except LlmError:
+            continue
+        for table in got.tables:
+            rows = [row.cells for row in table.rows]
+            if len(rows) >= 2 and not any("|" in cell for cells in rows for cell in cells):
+                found += table_cases("\n".join(["| " + " | ".join(rows[0]) + " |", "|" + " --- |" * len(rows[0]), *("| " + " | ".join(cells) + " |" for cells in rows[1:])]))["cases"]
+    if not found or not shown:
+        return []
+
+    def value(text: str):
+        try:
+            return json.loads(text)
+        except (TypeError, ValueError):
+            return text
+
+    short = lambda text: text if len(text) <= 120 else text[:117] + "…"  # noqa: E731
+    pairs = list(zip(shown, found)) if len(found) == len(shown) else [
+        (case, next((new for new in found if value(new["input"]) == value(case["input"])), None)) for case in shown]
+    out = []
+    for case, new in pairs:
+        if new is None:
+            continue
+        if value(new["input"]) != value(case["input"]):
+            out.append({"where": f"예시 {case['id']}", "note": f"원본을 다시 읽으니 입력이 달라 보여요. 지금: {short(case['input'])}, 원본: {short(new['input'])}. 원본과 견줘 고쳐 주세요."})
+        elif value(new["expected"]) != value(case["expected"]):
+            out.append({"where": f"예시 {case['id']}", "note": f"원본을 다시 읽으니 기대 결과가 달라 보여요. 지금: {short(case['expected'])}, 원본: {short(new['expected'])}. 원본과 견줘 고쳐 주세요."})
+    return out or [{"where": "예시", "note": "원본을 다시 읽어도 예시는 같아요. AI가 문제(그림의 규칙 포함)를 잘못 이해했을 수 있어요."}]
 
 
 def cross_later(pid: str, report: dict | None, tiers: list) -> None:

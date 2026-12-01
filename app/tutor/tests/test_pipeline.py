@@ -3,6 +3,7 @@
 import json
 import unittest
 from dataclasses import replace
+from pathlib import Path
 
 from . import fakes
 from ..common.talk_prompts import CONCEPT_FIRST
@@ -1463,6 +1464,29 @@ class HonestCheckTest(unittest.TestCase):
                 got = solve({"ctx": ctx, "strategy": "fresh"}, {"configurable": {"check": lambda pid, code, quick=False: seen.append(code) or {"status": "passed"}}})
             self.assertEqual(((got["solution"].code, got["solution"].verified), len(seen)), (want, runs))
             self.assertIn(starter, fakes.prompt(fake, "plan.solve"))
+
+    def test_guide_and_cross_check_see_the_figures(self):
+        """문제 글의 그림(서버가 준 PNG 경로)을 풀이·단순 풀이·생성기 모델에 글의 차례로 붙이고 그렇다고 알린다. 읽지 못한 파일은 뺀다. 그림이 없으면 알리지 않는다."""
+        import tempfile
+        from types import SimpleNamespace
+
+        from ..llm import FakeLlm, use_llm
+        from ..plan.nodes import solve
+        from ..plan.prompts import FIGURE_NOTE
+
+        folder = Path(tempfile.mkdtemp())
+        (folder / "1.png").write_bytes(b"\x89PNG-1")
+        (folder / "2.png").write_bytes(b"\x89PNG-2")
+        reply = {"clues": [], "approach": "센다.", "steps": ["센다"], "code": CPP_CODE}
+        same = SimpleNamespace(mode=lambda pid: "function", run=lambda *a: {"status": "same"}, done=lambda pid, verdict: None)
+        config = {"configurable": {"check": lambda pid, code, quick=False: {"status": "passed"}, "cross": same}}
+        for figures, images in (([str(folder / "2.png"), str(folder / "없음.png"), str(folder / "1.png")], [b"\x89PNG-2", b"\x89PNG-1"]), ([], [])):
+            fake = FakeLlm({"plan.solve": [reply], "plan.brute": [{"code": "x"}], "plan.cases": [{"code": "x"}]})
+            with use_llm(fake):
+                solve({"ctx": fakes.context(problem_text=fakes.CPP_PROBLEM, language="cpp", figures=figures), "strategy": "fresh"}, config)
+            self.assertEqual([(c["task"], list(c["images"] or [])) for c in fake.calls], [(task, images) for task in ("plan.solve", "plan.brute", "plan.cases")])
+            for task in ("plan.solve", "plan.brute", "plan.cases"):
+                self.assertEqual(FIGURE_NOTE in fakes.prompt(fake, task), bool(figures), task)
 
     def test_guide_climbs_when_the_answer_does_not_finish(self):
         """풀이 호출이 답을 끝내지 못했거나 시간을 넘기면(어려운 문제) 한 급 올려 다시 푼다. 큰 급에서 실패하거나 다른 실패면 가이드 없이 간다."""
