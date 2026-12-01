@@ -1112,7 +1112,7 @@ const editRedo = () => !!EDIT && (EDIT.text.split(/\s+/).join(" ") !== keptText(
 /** 확인 화면: 읽어 온 글(수정 화면이면 저장한 글) 옆에 원본 이미지를 장 차례로 둔다. 확인이 필요한 곳의 장을 누르면 그 장으로 간다. */
 function renderOriginals() {
   const pages = filesRead || EDIT ? FILES.filter((x) => x.image) : [];
-  setHtml($("originals"), pages.map((x, i) => `<figure class="page" id="page-${i + 1}" tabindex="-1"><figcaption>${i + 1}번째 장</figcaption><img src="${esc(x.url)}" alt="원본 ${i + 1}번째 장"></figure>`).join(""));
+  setHtml($("originals"), pages.map((x, i) => `<figure class="orig-page" id="page-${i + 1}" tabindex="-1"><figcaption>${i + 1}번째 장</figcaption><img src="${esc(x.url)}" alt="원본 ${i + 1}번째 장"></figure>`).join(""));
   $("originals").hidden = !pages.length;
   $("text-row").classList.toggle("with-originals", !!pages.length);
 }
@@ -1625,13 +1625,14 @@ const madeOnly = (cases) => cases.some((c) => c.made && c.status === "failed") &
 
 /** 등록한 문제의 준비·검증 한 줄: "풀이 준비 중 · 숨은 테스트 n개(경계 · 함정 · 무작위) · 효율성 n개 · 검증: 예시와 대조 모두 통과". 준비는 두 걸음이다(풀이 순서 → 숨은 테스트) */
 /** 준비의 진행: 이번 실행에서 풀이 가이드를 예시로 채점한 결과(tries)로 지금 어디쯤인지. 풀이는 세 번까지 쓴다 */
+const RETRIED = ["failed", "timeout", "compile_error", "runtime_error", "entry_missing"]; // 엔진이 한 급 올려 다시 푸는 채점 결과
 function triesLine(p) {
   const t = p.tries || [], last = t[t.length - 1];
   if (p.checking) return last === "passed" ? "AI 풀이가 예시를 통과했어요" : "";
-  if (!p.preparing) return "";
-  if (!t.length) return "AI가 풀이를 쓰는 중";
+  if (!p.preparing || !t.length) return ""; // 아직 채점 전(풀이를 쓰는 중이거나 이미 있는 풀이로 블록을 나누는 중): '풀이 준비 중'만 보인다
   if (last === "passed") return "AI 풀이가 예시를 통과했어요 · 블록 나누는 중";
-  if (last === "none" || t.length >= 3) return `${last === "none" ? "AI가 풀이를 썼어요" : "AI 풀이가 예시를 통과하지 못했어요"} · 블록 나누는 중`;
+  if (!RETRIED.includes(last)) return "AI 풀이를 채점하지 못했어요 · 블록 나누는 중"; // 도구 없음·인자 형 등: 다시 풀지 않는다
+  if (t.length >= 3) return "AI 풀이가 예시를 통과하지 못했어요 · 블록 나누는 중";
   return `AI 풀이가 예시를 통과하지 못해 다시 푸는 중(${t.length + 1}번째)`;
 }
 function renderCheckLine(p) {
@@ -3670,10 +3671,13 @@ document.addEventListener("click", (e) => {
   if (el.dataset.doubtPage) { // 확인이 필요한 곳의 장을 원본 칸에서 보인다(잠깐 테두리로 짚는다)
     const page = $(`page-${el.dataset.doubtPage}`);
     if (!page) return;
+    $("originals").scrollIntoView({ block: "nearest" }); // 좁은 창에서는 원본 칸이 글 칸 아래에 있다
     $("originals").scrollTop = page.offsetTop - 8;
-    page.classList.remove("flash");
+    $("originals").querySelectorAll(".flash").forEach((x) => x.classList.remove("flash"));
     void page.offsetWidth; // 다시 누르면 다시 짚는다
     page.classList.add("flash");
+    clearTimeout(page._flash);
+    page._flash = setTimeout(() => page.classList.remove("flash"), 1600);
     return void page.focus({ preventScroll: true });
   }
   if (el.dataset.noiseRestore !== undefined) { // 문제 밖으로 본 줄을 되돌려 남기거나 다시 뺀다. 다시 그린 뒤 같은 자리의 단추로
