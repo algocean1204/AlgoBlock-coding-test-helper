@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from ..llm import LlmError, llm, model_name
 
 READS = 2  # 처음 읽은 표와 함께 셋이 되게
-SEPARATOR = re.compile(r"^:?-{3,}:?$")
+SEPARATOR = re.compile(r"^:?-+:?$")  # 구분 줄의 칸(화면 서버의 표 읽기와 같은 꼴)
 
 
 @dataclass
@@ -52,7 +52,7 @@ def _cells(line: str) -> list[str]:
 
 
 def md_tables(text: str) -> list[tuple[int, int, list[list[str]]]]:
-    """마크다운 표마다 (첫 줄 번호, 끝 줄 번호 + 1, 칸 목록). 구분 줄(---)은 칸 목록에서 뺀다."""
+    """마크다운 표마다 (첫 줄 번호, 끝 줄 번호 + 1, 칸 목록). 둘째 줄이 구분 줄(| --- |)인 것만 표다(|x| ≤ 1,000 같은 줄은 표가 아니다). 구분 줄은 칸 목록에서 뺀다."""
     lines, found, at = text.split("\n"), [], 0
     while at < len(lines):
         if not lines[at].strip().startswith("|"):
@@ -61,11 +61,15 @@ def md_tables(text: str) -> list[tuple[int, int, list[list[str]]]]:
         end = at
         while end < len(lines) and lines[end].strip().startswith("|"):
             end += 1
-        rows = [cells for cells in (_cells(line) for line in lines[at:end]) if not all(SEPARATOR.match(cell) for cell in cells)]
-        if len(rows) >= 2:  # 머리 줄만 있는 것은 표로 보지 않는다
+        rows = [cells for cells in (_cells(line) for line in lines[at:end]) if not _separator(cells)]
+        if end - at >= 3 and _separator(_cells(lines[at + 1])) and len(rows) >= 2:  # 머리 줄만 있는 것은 표로 보지 않는다
             found.append((at, end, rows))
         at = end
     return found
+
+
+def _separator(cells: list[str]) -> bool:
+    return all(SEPARATOR.match(cell) for cell in cells)
 
 
 def _key(cell: str) -> str:
@@ -103,7 +107,8 @@ def _row_line(cells: list[str]) -> str:
 
 def vote_tables(page_no: int, image: bytes, text: str) -> tuple[str, list[dict]]:
     """그 장의 표를 다시 읽어 다수결로 정한 글과 확인이 필요한 곳 [{where, page, note}]. 표가 없으면 그대로(모델 0회).
-    다시 읽기가 실패하면 그 읽기만 빼고 남은 것으로 정한다."""
+    다시 읽기가 실패하면 그 읽기만 빼고 남은 것으로 정한다. 표 수가 다르거나 머리 줄이 다른 다시 읽기는 그 표와 견주지 않는다(다른 표로 덮지 않게).
+    다시 읽은 것이 있는데 견줄 것이 하나도 없으면 처음 표를 두고 알린다."""
     found = md_tables(text)
     if not found:
         return text, []
@@ -112,7 +117,8 @@ def vote_tables(page_no: int, image: bytes, text: str) -> tuple[str, list[dict]]
             got = llm(model_name()).use(table_messages(), PageTables, images=[image], task="ingest.tables")
         except LlmError:
             return None
-        return [[[cell for cell in row.cells] for row in table.rows] for table in got.tables]
+        tables = [[[cell for cell in row.cells] for row in table.rows] for table in got.tables]
+        return None if any("|" in cell for table in tables for row in table for cell in row) else tables  # 칸 속 |는 마크다운 표로 적을 수 없다
 
     contexts = [copy_context() for _ in range(READS)]  # 모델 연결(use_llm)은 문맥 변수에 있다: 스레드마다 지금 문맥을 따로 넘긴다
     with ThreadPoolExecutor(READS) as pool:  # 두 번을 함께 부른다(한 번에 몇 초씩 걸린다)
@@ -120,12 +126,16 @@ def vote_tables(page_no: int, image: bytes, text: str) -> tuple[str, list[dict]]
     lines, doubts = text.split("\n"), []
     for k in range(len(found) - 1, -1, -1):  # 뒤의 표부터 바꿔 앞 표의 줄 번호가 밀리지 않게
         start, end, rows = found[k]
-        voted, odd = vote(rows, [read[k] for read in reads if len(read) > k])
+        head = [_key(cell) for cell in rows[0]]
+        mine = [read[k] for read in reads if len(read) == len(found) and read[k] and [_key(cell) for cell in read[k][0]] == head]
+        voted, odd = vote(rows, mine)
+        if reads and not mine:
+            odd = [(-1, -1, ["다시 읽을 때마다 표 수나 머리 줄이 달라요"])]
         where = f"{page_no}번째 장 표{f' {k + 1}' if len(found) > 1 else ''}"
         doubts[:0] = [{"where": where, "page": page_no - 1,
                        "note": values[0] if i < 0 else f"{'머리 줄' if i == 0 else f'{i}번째 줄'} {j + 1}번째 칸을 읽을 때마다 다르게 읽었어요: " + " / ".join(v[:60] for v in values)}
                       for i, j, values in odd]  # 뒤 표부터 돌므로 앞에 끼운다(표 순서, 칸 순서 그대로)
         if voted is not rows:
-            separator = next((line for line in lines[start:end] if all(SEPARATOR.match(c) for c in _cells(line))), "|" + " --- |" * len(voted[0]))
+            separator = lines[start + 1]
             lines[start:end] = [_row_line(voted[0]), separator, *(_row_line(row) for row in voted[1:])]
     return "\n".join(lines), doubts

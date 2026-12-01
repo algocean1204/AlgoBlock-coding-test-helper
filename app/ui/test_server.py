@@ -4668,6 +4668,13 @@ def read_check() -> None:
     fake = FakeLlm({"ingest.transcribe": [{"readable": True, "text": good.replace("1 이상 1,000 이하", "작은 수")}] * 2})
     with use_llm(fake), patch.object(ocr_tool, "run_ocr", return_value=""):
         assert call("/api/problems/read", files=[png])[1]["doubts"] == [{"where": "제한사항", "note": "수 범위를 찾지 못했어요"}]
+    # 표 다시 읽기(ingest.tables)에서 세 값이 다른 칸은 장 번호 없이 doubts에 실리고, 그 장을 한 번 다시 읽는다
+    tables = lambda cell: {"tables": [{"rows": [{"cells": ["a", "b", "result"]}, {"cells": ["1", "2", "3"]}, {"cells": [cell, "5", "10"]}]}]}  # noqa: E731
+    fake = FakeLlm({"ingest.transcribe": [{"readable": True, "text": good}] * 2, "ingest.tables": [tables("8"), tables("9"), tables("8"), tables("9")]})
+    with use_llm(fake), patch.object(ocr_tool, "run_ocr", return_value=""):
+        got = call("/api/problems/read", files=[png])[1]
+    assert got["text"] == good and got["doubts"] == [{"where": "1번째 장 표", "note": "2번째 줄 1번째 칸을 읽을 때마다 다르게 읽었어요: 5 / 8 / 9"}], got
+    assert [c["task"] for c in fake.calls].count("ingest.transcribe") == 2, fake.calls
 
 
 def cross_cases() -> None:

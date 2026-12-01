@@ -207,8 +207,9 @@ class TableVoteTest(unittest.TestCase):
     def test_parse_tables_skips_separator_and_lone_header(self):
         from ..ingest.tables import md_tables
 
-        found = md_tables("글\n| a | b |\n|:---|---:|\n| 1 | 2 |\n\n| 머리만 |\n\n|x|y|\n|---|---|\n|3|4|")
+        found = md_tables("글\n| a | b |\n|:---|---:|\n| 1 | 2 |\n\n| 머리만 |\n\n|x|y|\n|-|:-:|\n|3|4|")
         self.assertEqual([(start, end, rows) for start, end, rows in found], [(1, 4, [["a", "b"], ["1", "2"]]), (7, 10, [["x", "y"], ["3", "4"]])])
+        self.assertEqual(md_tables("## 제한사항\n|x| ≤ 1,000\n|y| ≤ 1,000\n| 머리 |\n|---|"), [])  # 구분 줄이 둘째 줄이 아니면 표가 아니다
 
     def test_majority_fixes_a_misread_cell_and_keeps_the_first_form(self):
         from ..ingest.tables import vote
@@ -243,6 +244,31 @@ class TableVoteTest(unittest.TestCase):
         self.assertIn("원소 개수", fakes.prompt(fake, "ingest.tables"))
         self.assertEqual(fake.calls[1]["images"], [b"1"])  # 그 장 이미지 하나만
 
+    def test_each_table_is_voted_with_the_same_table(self):
+        from ..ingest.tables import vote_tables
+
+        text = "| a | b |\n|:--|--:|\n| 1 | 2 |\n글 사이\n| x | result |\n| --- | --- |\n| [1, 1, 0] | 2 |"
+        first = {"tables": table_reply(("a", "b"), ("1", "2"))["tables"] + table_reply(("x", "result"), ("[1, 0, 1]", "2"))["tables"]}
+        second = {"tables": table_reply(("a", "b"), ("7", "2"))["tables"] + table_reply(("x", "result"), ("[1, 1, 1]", "2"))["tables"]}
+        with use_llm(FakeLlm({"ingest.tables": [first, second]})):
+            out, doubts = vote_tables(3, b"1", text)
+        self.assertEqual(out, text)  # 표 1은 1이 둘(구분 줄 |:--|도 그대로), 표 2는 셋 다 달라 처음 값
+        self.assertEqual([(d["where"], d["page"]) for d in doubts], [("3번째 장 표 2", 2)])
+        self.assertIn("[1, 1, 0] / ", doubts[0]["note"])
+
+    def test_reread_with_other_tables_does_not_replace_the_example(self):
+        from ..ingest.tables import vote_tables
+
+        other = table_reply(("cmd", "desc"), ("push", "넣기"))["tables"]
+        reply = {"tables": other + table_reply(("board", "result"), ("[[9]]", "9"), ("[[8]]", "8"))["tables"]}  # 처음 글에 없는 표까지 읽었다
+        with use_llm(FakeLlm({"ingest.tables": [reply, reply]})):
+            out, doubts = vote_tables(1, b"1", TABLE_PAGE)
+        self.assertEqual(out, TABLE_PAGE)
+        self.assertEqual([d["note"] for d in doubts], ["다시 읽을 때마다 표 수나 머리 줄이 달라요"])
+        renamed = table_reply(("n", "result"), ("[[9]]", "9"), ("[[8]]", "8"))  # 머리 줄이 다른 표와도 견주지 않는다
+        with use_llm(FakeLlm({"ingest.tables": [renamed, renamed]})):
+            self.assertEqual(vote_tables(1, b"1", TABLE_PAGE)[0], TABLE_PAGE)
+
     def test_page_without_table_is_not_reread(self):
         body, fake = run(None, [("a.png", b"1")], {"ingest.transcribe": [{"readable": True, "text": "## 입력\n두 수"}]})
         self.assertEqual((body, [c["task"] for c in fake.calls]), ("## 입력\n두 수", ["ingest.transcribe"]))
@@ -265,3 +291,15 @@ class TableVoteTest(unittest.TestCase):
             self.assertEqual(set(doubt["note"].split(": ", 1)[1].split(" / ")), {"[[4, 4, 4, 0, 2, 2, 0, 0]]", "[[9]]", "[[8]]"})
             reread(done, 1)
         self.assertEqual(done["table_doubts"], [])  # 다시 읽은 장은 새 결과로 바꾼다
+
+    def test_reread_keeps_other_pages_doubts(self):
+        from ..ingest.graph import read_pages, reread
+
+        bad = lambda cell: table_reply(("board", "result"), (cell, "3"), ("[[1, 1]]", "1"))  # noqa: E731
+        good = table_reply(("board", "result"), ("[[4, 4, 4, 0, 2, 2, 0, 0]]", "3"), ("[[1, 1]]", "1"))
+        scripts = {"ingest.transcribe": [{"readable": True, "text": TABLE_PAGE}] * 3, "ingest.tables": [bad("[[9]]"), bad("[[8]]"), bad("[[7]]"), bad("[[6]]"), good, good]}
+        with use_llm(FakeLlm(scripts)), patch.object(ocr_tool, "run_ocr", side_effect=[]):
+            done = read_pages(None, [("a.png", b"1"), ("b.png", b"2")])
+            self.assertEqual([d["page"] for d in done["table_doubts"]], [0, 1])
+            reread(done, 1)
+        self.assertEqual([d["page"] for d in done["table_doubts"]], [0])
