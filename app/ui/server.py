@@ -11,12 +11,16 @@ import ast
 import atexit
 import base64
 import hashlib
+import http.client
+import ipaddress
 import json
 import os
 import re
 import shutil
 import signal
+import socket
 import sqlite3
+import ssl
 import sys
 import threading
 import time
@@ -29,6 +33,7 @@ from functools import lru_cache, partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote, urljoin, urlsplit
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]  # 저장소 루트(.env). app/ 아래에 ui·tutor·llm·judge·packaging이 있다
@@ -1376,6 +1381,123 @@ def figures_of(body: dict) -> dict[int, bytes] | None:
             raise Refuse(f"그림 {raw['n']}: 8MB까지의 PNG만 받아요.")
         out[raw["n"]] = got
     return out
+
+
+IMAGE_MAGIC = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF87a", "image/gif"), (b"GIF89a", "image/gif"))
+FETCH_SECONDS = 10  # 웹 그림 하나를 받는 데 쓰는 가장 긴 시간(연결·읽기 모두)
+FETCH_HOPS = 3  # 따라가는 넘겨주기(redirect) 수
+
+
+def image_type(data: bytes) -> str | None:
+    """앞 바이트로 본 그림 형식(png·jpeg·gif·webp). 그 밖은 None(SVG·HTML 등은 받지 않는다)."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return next((kind for magic, kind in IMAGE_MAGIC if data.startswith(magic)), None)
+
+
+EMBEDDED_V4 = tuple(ipaddress.ip_network(net) for net in ("::/96", "::ffff:0:0/96", "::ffff:0:0:0/96", "64:ff9b::/96"))  # IPv4를 담는 IPv6(호환·대응·변환·NAT64)
+
+
+def public_ip(ip: str) -> bool:
+    """인터넷의 주소인가(이 기기·사설망·링크 로컬·예약·멀티캐스트는 아니다). IPv4를 담은 IPv6는 담긴 IPv4로 본다(NAT64 망에서 내부 IPv4로 가는 길을 막는다).
+    옛 사이트 로컬(fec0::/10)과 이 망만의 NAT64(64:ff9b:1::/48)는 거절한다."""
+    found = ipaddress.ip_address(ip.split("%", 1)[0])
+    if found.version == 6:
+        if found.is_site_local or found in ipaddress.ip_network("64:ff9b:1::/48"):
+            return False
+        if any(found in net for net in EMBEDDED_V4):
+            found = ipaddress.IPv4Address(int(found) & 0xFFFFFFFF)
+    return found.is_global and not found.is_multicast
+
+
+def fetch_figure(body: dict) -> dict:
+    """붙여 넣은 웹 글의 그림 주소 하나를 받아 데이터 URL로 준다(저장하지 않는다). http·https만, 인터넷 주소만(넘겨주기마다 다시 본다),
+    고른 주소에 바로 붙는다(이름을 다시 풀어 다른 곳으로 가지 않게). 쿠키를 보내지 않는다. 8MB·넘겨주기 3번까지, 연결·머리글·본문을 합쳐 10초
+    (마감이 되면 감시 타이머가 연결을 끊는다: 조금씩 흘려 보내는 서버도 넘기지 못한다). 그림(png·jpeg·gif·webp)만."""
+    url = body.get("url")
+    if not isinstance(url, str) or len(url) > 4096:
+        raise Refuse("그림 주소 모양이 맞지 않아요.")
+    deadline = time.monotonic() + FETCH_SECONDS
+    for _ in range(FETCH_HOPS + 1):
+        if time.monotonic() >= deadline:
+            raise Refuse("그림을 받지 못했어요(시간을 넘겼어요).", 502, "fetch_failed")
+        part = urlsplit(url)
+        if part.scheme not in ("http", "https") or not part.hostname or part.username or part.password:
+            raise Refuse("http·https 주소의 그림만 받아요.")
+        try:
+            port = part.port or (443 if part.scheme == "https" else 80)
+            ips = list(dict.fromkeys(info[4][0] for info in socket.getaddrinfo(part.hostname, port, type=socket.SOCK_STREAM)))
+        except (OSError, ValueError, UnicodeError):
+            raise Refuse("그림 주소를 찾지 못했어요.", 502, "fetch_failed") from None
+        if not ips or not all(public_ip(ip) for ip in ips):
+            raise Refuse("이 기기나 내부망 주소의 그림은 받지 않아요.")
+        left = max(0.1, deadline - time.monotonic())
+        conn = (http.client.HTTPSConnection if part.scheme == "https" else http.client.HTTPConnection)(part.hostname, port, timeout=left)
+        late = threading.Event()
+        conn.connect = partial(pinned_connect, conn, ips, part.scheme == "https", late, deadline)  # 확인한 주소에 붙는다
+        timer = threading.Timer(left, cut_off, (conn, late))
+        timer.daemon = True
+        timer.start()
+        target = quote(part.path or "/", safe="/%:@!$&'()*+,;=-._~") + (f"?{quote(part.query, safe='=&%+:@!$()*,;/?-._~')}" if part.query else "")
+        try:
+            conn.request("GET", target, headers={"User-Agent": f"AlgoBlock/{updater.VERSION}", "Accept": "image/*"})
+            res = conn.getresponse()
+            if res.status in (301, 302, 303, 307, 308) and res.getheader("Location"):
+                url = urljoin(url, res.getheader("Location"))
+                continue
+            if res.status != 200:
+                raise Refuse(f"그림을 받지 못했어요(응답 {res.status}).", 502, "fetch_failed")
+            if int(res.getheader("Content-Length") or 0) > MAX_FILE:
+                raise Refuse("그림은 8MB까지 받아요.")
+            data = b""
+            while len(data) <= MAX_FILE and (chunk := res.read(65536)):
+                data += chunk
+            if late.is_set():  # 마감에 끊겨 받다 만 것이다
+                raise TimeoutError
+        except (OSError, http.client.HTTPException, ssl.SSLError, ValueError):  # ValueError: 숫자가 아닌 Content-Length 등
+            raise Refuse("그림을 받지 못했어요.", 502, "fetch_failed") from None
+        finally:
+            timer.cancel()
+            conn.close()
+        if len(data) > MAX_FILE:
+            raise Refuse("그림은 8MB까지 받아요.")
+        kind = image_type(data)
+        if kind is None:
+            raise Refuse("그림 파일이 아니에요(png·jpg·gif·webp만 받아요).")
+        return {"data": f"data:{kind};base64," + base64.b64encode(data).decode("ascii")}
+    raise Refuse("그림 주소가 너무 여러 번 넘겨져요.", 502, "fetch_failed")
+
+
+def pinned_connect(conn: http.client.HTTPConnection, ips: list[str], tls: bool, late: threading.Event, deadline: float) -> None:
+    """이름 대신 확인한 주소로 차례로 연결한다(https는 원래 이름으로 인증서를 본다). 주소마다 마감까지 남은 시간만 기다리고,
+    마감이 지났으면 다음 주소를 시도하지 않는다(먹통 주소를 여럿 넣어 마감을 넘기지 못하게)."""
+    for at, ip in enumerate(ips):
+        left = deadline - time.monotonic()
+        if late.is_set() or left <= 0:
+            raise TimeoutError
+        try:
+            sock = socket.create_connection((ip, conn.port), left)
+            break
+        except OSError:
+            if at == len(ips) - 1:
+                raise
+    conn.raw = conn.sock = sock  # 마감 타이머가 끊을 소켓(응답이 연결을 넘겨받으면 conn.sock은 None이 된다). close()도 닫을 수 있게 바로 둔다
+    if tls:  # 감싸면 원래 소켓은 떼어진다: 감싼 소켓을 끊을 소켓으로 두고, 그다음에 인증서를 주고받는다(그 사이 마감이 와도 끊긴다)
+        conn.raw = conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=conn.host, do_handshake_on_connect=False)
+    if late.is_set():
+        raise TimeoutError
+    if tls:
+        conn.sock.do_handshake()
+
+
+def cut_off(conn: http.client.HTTPConnection, late: threading.Event) -> None:
+    """그림 받기의 마감: 연결을 끊어 읽던 것을 멈춘다."""
+    late.set()
+    try:
+        if getattr(conn, "raw", None) is not None:
+            socket.socket.shutdown(conn.raw, socket.SHUT_RDWR)  # TLS 소켓이어도 TLS 닫기 인사 없이 연결 자체를 끊는다
+    except OSError:
+        pass
 
 
 def save_figures(pid: str, figures: dict[int, bytes]) -> None:
@@ -2819,6 +2941,8 @@ def handle(path: str, body: dict) -> tuple[int, dict]:
         return 200, delete(body)
     if path == "/api/problems/read":  # 올린 파일에서 글 읽기(등록 전에 사용자가 확인하고 고친다)
         return 200, read_files(body)
+    if path == "/api/figures/fetch":  # 붙여 넣은 웹 글의 그림 하나 받기(저장하지 않는다)
+        return 200, fetch_figure(body)
     if path == "/api/problems/cases":  # 문제 글의 입출력 예 표(함수 방식)나 예제 입력·출력 구역(mode: program)에서 케이스 찾기(모델 0회)
         if not isinstance(body.get("text"), str):
             raise Refuse("문제 글은 글이어야 해요.", field="text")

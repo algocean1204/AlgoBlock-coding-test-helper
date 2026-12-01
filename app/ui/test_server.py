@@ -3340,6 +3340,147 @@ def figure_store() -> None:
     assert detect("## 문제 설명\n![그림 1](fig:1)\n격자", fast=True)["title"] == "격자"  # 그림 줄은 제목이 아니다
 
 
+def figure_fetch() -> None:
+    """붙여 넣은 웹 글의 그림 받기: http·https의 인터넷 주소만(넘겨주기도 다시 본다), 그림 형식만, 8MB·시간·넘겨주기 수 상한. 쿠키를 보내지 않는다."""
+    import socket
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as Serve
+
+    for url, words in (("ftp://example.com/a.png", "http·https"), ("file:///etc/passwd", "http·https"), ("javascript:alert(1)", "http·https"), (3, "모양"),
+                       ("http://user:pw@example.com/a.png", "http·https"), ("http://127.0.0.1/a.png", "내부망"), ("http://localhost/a.png", "내부망"),
+                       ("http://10.1.2.3/a.png", "내부망"), ("http://192.168.0.1/a.png", "내부망"), ("http://169.254.169.254/latest", "내부망"),
+                       ("http://[::1]/a.png", "내부망"), ("http://[::ffff:127.0.0.1]/a.png", "내부망"), ("http://0.0.0.0/a.png", "내부망"),
+                       ("http://203.0.113.9/a.png", "내부망"), ("http://" + "a" * 5000, "모양")):
+        assert words in refuses("/api/figures/fetch", url=url), url
+    png, seen = b"\x89PNG\r\n\x1a\n" + b"0" * 30, []
+
+    class Site(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append(dict(self.headers))
+            if self.path in ("/drip", "/slowhead", "/stream", "/badlen"):  # 조금씩 흘리는 서버, 머리글을 늦게 주는 서버, 길이 없이 8MB를 넘기는 서버, 숫자가 아닌 길이
+                self.wfile.write(b"HTTP/1.0 200 OK\r\n")
+                if self.path == "/slowhead":
+                    time.sleep(3)
+                self.wfile.write(b"Content-Length: abc\r\n\r\n" if self.path == "/badlen" else b"Content-Length: 1000\r\n\r\n" if self.path == "/drip" else b"\r\n")
+                if self.path == "/drip":
+                    for _ in range(20):
+                        self.wfile.write(png[:1])
+                        self.wfile.flush()
+                        time.sleep(0.2)
+                if self.path == "/stream":
+                    for _ in range(9):
+                        self.wfile.write(b"\x89PNG\r\n\x1a\n" + b"0" * (1024 * 1024))
+                return
+            if self.path.startswith("/slow"):
+                time.sleep(1.5)
+            go = {"/hop": "/a.png", "/out": "http://10.0.0.1/a.png", "/loop": "/loop"}.get(self.path)
+            body = {"/a.png": png, "/%EA%B7%B8%EB%A6%BC.png": png, "/a.gif": b"GIF89a" + b"0" * 10, "/page": b"<html>", "/svg": b"<svg onload=alert(1)>",
+                    "/big": b"\x89PNG\r\n\x1a\n" + b"0" * server.MAX_FILE, "/slow": png}.get(self.path)
+            self.send_response(302 if go else 200 if body is not None else 404)
+            if go:
+                self.send_header("Location", go)
+            self.send_header("Content-Length", str(len(body or b"")))
+            self.end_headers()
+            self.wfile.write(body or b"")
+
+    site = Serve(("127.0.0.1", 0), Site)
+    site.handle_error = lambda *args: None  # 8MB를 넘는 응답은 받는 쪽이 먼저 끊는다
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    at = f"http://127.0.0.1:{site.server_port}"
+    with patch.object(server, "public_ip", lambda ip: ip == "127.0.0.1"), patch.object(server, "FETCH_SECONDS", 1):
+        assert call("/api/figures/fetch", url=f"{at}/a.png")[1] == {"data": "data:image/png;base64," + b64(png)}
+        assert call("/api/figures/fetch", url=f"{at}/hop")[1]["data"].startswith("data:image/png;base64,")  # 넘겨주기를 따라간다
+        assert call("/api/figures/fetch", url=f"{at}/a.gif")[1]["data"].startswith("data:image/gif;base64,")
+        assert "Cookie" not in seen[0] and "Referer" not in seen[0] and seen[0]["User-Agent"].startswith("AlgoBlock/") and seen[0]["Accept"] == "image/*", seen[0]
+        assert call("/api/figures/fetch", url=f"{at}/그림.png")[1]["data"].startswith("data:image/png")  # 한글 경로는 퍼센트로 바꿔 보낸다
+        for path, status, words in (("/out", 400, "내부망"), ("/loop", 502, "너무 여러 번"), ("/page", 400, "그림 파일이 아니에요"), ("/svg", 400, "그림 파일이 아니에요"),
+                                    ("/big", 400, "8MB"), ("/stream", 400, "8MB"), ("/none", 502, "응답 404"), ("/slow", 502, "받지 못했어요"),
+                                    ("/drip", 502, "받지 못했어요"), ("/slowhead", 502, "받지 못했어요"), ("/badlen", 502, "받지 못했어요")):
+            began = time.monotonic()
+            try:
+                call("/api/figures/fetch", url=at + path)
+                raise AssertionError(f"{path}: 거절해야 한다")
+            except server.Refuse as exc:
+                assert exc.status == status and words in str(exc), (path, exc.status, str(exc))
+            assert time.monotonic() - began < 2.5, (path, time.monotonic() - began)  # 연결·머리글·본문을 합친 마감(1초)을 지킨다
+        # 확인한 주소에 바로 붙는다: 이 시험에서만 풀리는 이름(pin.test)은 연결할 때 다시 풀면 실패한다
+        real, asked = socket.getaddrinfo, []
+
+        def once(host, *args, **kwargs):  # pin.test는 한 번만 풀린다(두 번째부터는 없는 이름): 연결할 때 이름을 다시 풀면 실패한다
+            if host != "pin.test":
+                return real(host, *args, **kwargs)
+            asked.append(host)
+            if len(asked) > 1:
+                raise socket.gaierror("다시 풀었다")
+            return real("127.0.0.1", *args, **kwargs)
+
+        with patch.object(socket, "getaddrinfo", once):
+            assert call("/api/figures/fetch", url=f"http://pin.test:{site.server_port}/a.png")[1]["data"].startswith("data:image/png")
+        assert asked == ["pin.test"] and seen[-1]["Host"] == f"pin.test:{site.server_port}", (asked, seen[-1])
+        # 이름이 여러 주소로 풀리고 앞 주소가 먹통이어도 마감(1초)을 넘기지 않는다: 뒤 주소의 흘리는 서버, 먹통 주소 다섯
+        deads, connect = [f"198.51.100.{n}" for n in range(7, 12)], socket.create_connection
+        dead = deads[0]
+
+        def slow_connect(address, timeout=None, *args, **kwargs):
+            if address[0] in deads:
+                time.sleep(timeout or 0)
+                raise TimeoutError
+            return connect(address, timeout, *args, **kwargs)
+
+        def many(host, port, *args, **kwargs):
+            ips = {"mixed.test": [dead, "127.0.0.1"], "dead.test": deads, "tls.test": ["127.0.0.1"]}.get(host)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port)) for ip in ips] if ips else real(host, port, *args, **kwargs)
+
+        with patch.object(server, "public_ip", lambda ip: ip == "127.0.0.1" or ip in deads), patch.object(socket, "getaddrinfo", many), patch.object(socket, "create_connection", slow_connect):
+            for url in (f"http://mixed.test:{site.server_port}/drip", f"http://dead.test:{site.server_port}/a.png"):
+                began = time.monotonic()
+                try:
+                    call("/api/figures/fetch", url=url)
+                    raise AssertionError(f"{url}: 거절해야 한다")
+                except server.Refuse as exc:
+                    assert exc.status == 502, (url, str(exc))
+                assert time.monotonic() - began < 2.5, (url, time.monotonic() - began)
+        # https: 인증서를 주고받은 뒤 머리글·본문을 조금씩 흘리는 서버도 마감에 끊는다(TLS 소켓은 원래 소켓을 떼어 가므로 감싼 소켓을 끊어야 한다).
+        # 시험 때만 하루짜리 자체 서명 인증서를 만든다(저장소에 두지 않는다). openssl이 없으면 건너뛴다
+        openssl, keys = shutil.which("openssl"), Path(tempfile.mkdtemp(prefix="algoblock-tls-"))
+        made = openssl is not None and subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(keys / "k.pem"), "-out", str(keys / "c.pem"),
+                                                       "-days", "1", "-subj", "/CN=tls.test", "-addext", "subjectAltName=DNS:tls.test"], capture_output=True).returncode == 0
+        if not made:
+            shutil.rmtree(keys, ignore_errors=True)
+            print("openssl로 시험 인증서를 만들지 못해 https 그림 받기 시험은 건너뜀")
+        else:
+            import ssl
+            secure = Serve(("127.0.0.1", 0), Site)
+            secure.handle_error = lambda *args: None
+            side = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            side.load_cert_chain(keys / "c.pem", keys / "k.pem")
+            secure.socket = side.wrap_socket(secure.socket, server_side=True)
+            threading.Thread(target=secure.serve_forever, daemon=True).start()
+            trusted = ssl.create_default_context(cafile=str(keys / "c.pem"))
+            with patch.object(ssl, "create_default_context", lambda *args, **kwargs: trusted), patch.object(socket, "getaddrinfo", many):
+                assert call("/api/figures/fetch", url=f"https://tls.test:{secure.server_port}/a.png")[1]["data"].startswith("data:image/png")
+                for path in ("/drip", "/slowhead"):
+                    began = time.monotonic()
+                    try:
+                        call("/api/figures/fetch", url=f"https://tls.test:{secure.server_port}{path}")
+                        raise AssertionError(f"https {path}: 거절해야 한다")
+                    except server.Refuse as exc:
+                        assert exc.status == 502, (path, str(exc))
+                    assert time.monotonic() - began < 2.5, ("https", path, time.monotonic() - began)
+            secure.shutdown()
+            secure.server_close()
+            shutil.rmtree(keys, ignore_errors=True)
+    site.shutdown()
+    site.server_close()
+    assert server.public_ip("8.8.8.8") and server.public_ip("2001:4860:4860::8888") and not server.public_ip("100.64.0.1") and not server.public_ip("fe80::1%en0")
+    for ip in ("::127.0.0.1", "::ffff:10.0.0.1", "::ffff:0:7f00:1", "64:ff9b::a00:1", "64:ff9b::7f00:1", "64:ff9b:1::1", "fec0::1", "::", "::1"):  # IPv4를 담은 IPv6는 담긴 주소로 본다
+        assert not server.public_ip(ip), ip
+    assert server.public_ip("64:ff9b::808:808")  # NAT64로 담은 인터넷 주소는 받는다
+
+
 def color_tokens() -> None:
     """화면 색: 라이트는 :root, 다크는 :root[data-scheme="dark"] 한 벌. 부품 규칙에는 색 값을 박지 않는다."""
     import re
@@ -5484,6 +5625,7 @@ def main() -> None:
     newest_models()
     read_check()
     figure_store()
+    figure_fetch()
     cross_cases()
     way_saved()
     read_write_apart()
