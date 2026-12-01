@@ -1433,8 +1433,8 @@ def fetch_figure(body: dict) -> dict:
             raise Refuse("이 기기나 내부망 주소의 그림은 받지 않아요.")
         left = max(0.1, deadline - time.monotonic())
         conn = (http.client.HTTPSConnection if part.scheme == "https" else http.client.HTTPConnection)(part.hostname, port, timeout=left)
-        conn.connect = partial(pinned_connect, conn, ips, part.scheme == "https")  # 확인한 주소에 붙는다
         late = threading.Event()
+        conn.connect = partial(pinned_connect, conn, ips, part.scheme == "https", late, deadline)  # 확인한 주소에 붙는다
         timer = threading.Timer(left, cut_off, (conn, late))
         timer.daemon = True
         timer.start()
@@ -1468,17 +1468,24 @@ def fetch_figure(body: dict) -> dict:
     raise Refuse("그림 주소가 너무 여러 번 넘겨져요.", 502, "fetch_failed")
 
 
-def pinned_connect(conn: http.client.HTTPConnection, ips: list[str], tls: bool) -> None:
-    """이름 대신 확인한 주소로 차례로 연결한다(https는 원래 이름으로 인증서를 본다)."""
+def pinned_connect(conn: http.client.HTTPConnection, ips: list[str], tls: bool, late: threading.Event, deadline: float) -> None:
+    """이름 대신 확인한 주소로 차례로 연결한다(https는 원래 이름으로 인증서를 본다). 주소마다 마감까지 남은 시간만 기다리고,
+    마감이 지났으면 다음 주소를 시도하지 않는다(먹통 주소를 여럿 넣어 마감을 넘기지 못하게)."""
     for at, ip in enumerate(ips):
+        left = deadline - time.monotonic()
+        if late.is_set() or left <= 0:
+            raise TimeoutError
         try:
-            sock = socket.create_connection((ip, conn.port), conn.timeout)
+            sock = socket.create_connection((ip, conn.port), left)
             break
         except OSError:
             if at == len(ips) - 1:
                 raise
-    conn.raw = sock  # 마감 타이머가 끊을 소켓(응답이 연결을 넘겨받으면 conn.sock은 None이 된다)
-    conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=conn.host) if tls else sock
+    conn.raw = conn.sock = sock  # 마감 타이머가 끊을 소켓(응답이 연결을 넘겨받으면 conn.sock은 None이 된다). close()도 닫을 수 있게 바로 둔다
+    if late.is_set():
+        raise TimeoutError
+    if tls:
+        conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=conn.host)
 
 
 def cut_off(conn: http.client.HTTPConnection, late: threading.Event) -> None:

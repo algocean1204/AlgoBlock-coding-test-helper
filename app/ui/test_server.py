@@ -3420,6 +3420,28 @@ def figure_fetch() -> None:
         with patch.object(socket, "getaddrinfo", once):
             assert call("/api/figures/fetch", url=f"http://pin.test:{site.server_port}/a.png")[1]["data"].startswith("data:image/png")
         assert asked == ["pin.test"] and seen[-1]["Host"] == f"pin.test:{site.server_port}", (asked, seen[-1])
+        # 이름이 여러 주소로 풀리고 앞 주소가 먹통이어도 마감(1초)을 넘기지 않는다: 뒤 주소의 흘리는 서버, 먹통 주소 다섯
+        dead, connect = "198.51.100.7", socket.create_connection
+
+        def slow_connect(address, timeout=None, *args, **kwargs):
+            if address[0] == dead:
+                time.sleep(timeout or 0)
+                raise TimeoutError
+            return connect(address, timeout, *args, **kwargs)
+
+        def many(host, port, *args, **kwargs):
+            ips = {"mixed.test": [dead, "127.0.0.1"], "dead.test": [dead] * 5}.get(host)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port)) for ip in ips] if ips else real(host, port, *args, **kwargs)
+
+        with patch.object(server, "public_ip", lambda ip: ip in ("127.0.0.1", dead)), patch.object(socket, "getaddrinfo", many), patch.object(socket, "create_connection", slow_connect):
+            for url in (f"http://mixed.test:{site.server_port}/drip", f"http://dead.test:{site.server_port}/a.png"):
+                began = time.monotonic()
+                try:
+                    call("/api/figures/fetch", url=url)
+                    raise AssertionError(f"{url}: 거절해야 한다")
+                except server.Refuse as exc:
+                    assert exc.status == 502, (url, str(exc))
+                assert time.monotonic() - began < 2.5, (url, time.monotonic() - began)
     site.shutdown()
     site.server_close()
     assert server.public_ip("8.8.8.8") and server.public_ip("2001:4860:4860::8888") and not server.public_ip("100.64.0.1") and not server.public_ip("fe80::1%en0")
