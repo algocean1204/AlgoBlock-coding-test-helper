@@ -72,7 +72,7 @@ class TextTest(unittest.TestCase):
         page2 = "벨트에 오른 상자는 정확히 trave1초 뒤에 내립니다.\n매초 먼저 그 시각에 내릴 상자가 내립니다,\n새 문단"
         self.assertEqual(drop_overlap(page1, page2), (page1, "새 문단"))
         self.assertEqual(drop_overlap("앞\n1 2 3", "1 2 4\n뒤"), ("앞\n1 2 3", "1 2 4\n뒤"))  # 우연히 비슷한 짧은 줄은 겹침이 아니다
-        a, b = "앞\n2번 앱(카카오 뮤직)을 오른쪽으로 한 칸 움직이면 아래와 같이 됩니다.\n[[FIGURE 2.2]]", "3번 앱(카카오 페이)을 오른쪽으로 한 칸 움직이면 아래와 같이 됩니다.\n[[FIGURE 3.1]]\n뒤"
+        a, b = "앞\n2번 상자를 오른쪽으로 한 칸 옮기면 아래처럼 됩니다.\n[[FIGURE 2.2]]", "3번 상자를 오른쪽으로 한 칸 옮기면 아래처럼 됩니다.\n[[FIGURE 3.1]]\n뒤"
         self.assertEqual(drop_overlap(a, b), (a, b))  # 수만 다른 비슷한 줄과 그 뒤 그림은 겹침이 아니다
         self.assertEqual(drop_overlap("앞\n[[FIGURE 0.1]]", "[[FIGURE 1.1]]\n뒤"), ("앞\n[[FIGURE 0.1]]", "[[FIGURE 1.1]]\n뒤"))  # 장 끝과 장 처음의 다른 그림
         self.assertEqual(run(None, [("a.png", b"1"), ("b.png", b"2")], {"ingest.transcribe": [{"readable": True, "text": top}, {"readable": True, "text": bottom}]})[0], top + "\n\n| [4] | 4 |")
@@ -197,7 +197,7 @@ class OutlineTest(unittest.TestCase):
         self.assertEqual(normalize("１ ≤ N ≤ 10⁵\r\na b​\rc　d −3"), "1 ≤ N ≤ 10⁵\na b\nc d -3")
 
 
-TABLE_PAGE = "## 입출력 예\n\n| board | result |\n| --- | --- |\n| [[4, 4, 4, 0, 2, 2, 0, 0]] | 3 |\n| [[1, 1]] | 1 |"
+TABLE_PAGE = "## 입출력 예\n\n| cells | result |\n| --- | --- |\n| [[7, 7, 7, 1, 5, 5, 1, 1]] | 3 |\n| [[1, 1]] | 1 |"
 
 
 def table_reply(*rows):
@@ -217,10 +217,10 @@ class TableVoteTest(unittest.TestCase):
     def test_majority_fixes_a_misread_cell_and_keeps_the_first_form(self):
         from ..ingest.tables import vote
 
-        base = [["board", "result"], ["[4, 4, 4, 0, 0, 2, 2, 0]", "3"]]
-        right = [["board", "result"], ["[4,4,4,0,2,2,0,0]", "3"]]
-        self.assertEqual(vote(base, [right, right]), ([["board", "result"], ["[4,4,4,0,2,2,0,0]", "3"]], []))
-        self.assertEqual(vote(right, [base, right])[0][1][0], "[4,4,4,0,2,2,0,0]")  # 띄어쓰기만 다른 값은 같은 값이다(이긴 값은 처음 읽은 꼴)
+        base = [["cells", "result"], ["[7, 7, 7, 1, 1, 5, 5, 1]", "3"]]
+        right = [["cells", "result"], ["[7,7,7,1,5,5,1,1]", "3"]]
+        self.assertEqual(vote(base, [right, right]), ([["cells", "result"], ["[7,7,7,1,5,5,1,1]", "3"]], []))
+        self.assertEqual(vote(right, [base, right])[0][1][0], "[7,7,7,1,5,5,1,1]")  # 띄어쓰기만 다른 값은 같은 값이다(이긴 값은 처음 읽은 꼴)
 
     def test_three_different_values_are_doubts(self):
         from ..ingest.tables import vote
@@ -239,10 +239,10 @@ class TableVoteTest(unittest.TestCase):
         self.assertEqual(vote(half, []), (half, []))  # 다시 읽기를 못 했으면 알릴 것도 없다
 
     def test_page_with_table_is_reread_and_fixed(self):
-        read = {"readable": True, "text": TABLE_PAGE.replace("[[4, 4, 4, 0, 2, 2, 0, 0]]", "[[4, 4, 4, 0, 0, 2, 2, 0]]")}
-        good = table_reply(("board", "result"), ("[[4, 4, 4, 0, 2, 2, 0, 0]]", "3"), ("[[1, 1]]", "1"))
+        read = {"readable": True, "text": TABLE_PAGE.replace("[[7, 7, 7, 1, 5, 5, 1, 1]]", "[[7, 7, 7, 1, 1, 5, 5, 1]]")}
+        good = table_reply(("cells", "result"), ("[[7, 7, 7, 1, 5, 5, 1, 1]]", "3"), ("[[1, 1]]", "1"))
         body, fake = run(None, [("a.png", b"1")], {"ingest.transcribe": [read], "ingest.tables": [good, good]})
-        self.assertIn("| [[4, 4, 4, 0, 2, 2, 0, 0]] | 3 |", body)
+        self.assertIn("| [[7, 7, 7, 1, 5, 5, 1, 1]] | 3 |", body)
         self.assertEqual([c["task"] for c in fake.calls], ["ingest.transcribe", "ingest.tables", "ingest.tables"])
         self.assertIn("원소 개수", fakes.prompt(fake, "ingest.tables"))
         self.assertEqual(fake.calls[1]["images"], [b"1"])  # 그 장 이미지 하나만
@@ -263,7 +263,7 @@ class TableVoteTest(unittest.TestCase):
         from ..ingest.tables import vote_tables
 
         other = table_reply(("cmd", "desc"), ("push", "넣기"))["tables"]
-        reply = {"tables": other + table_reply(("board", "result"), ("[[9]]", "9"), ("[[8]]", "8"))["tables"]}  # 처음 글에 없는 표까지 읽었다
+        reply = {"tables": other + table_reply(("cells", "result"), ("[[9]]", "9"), ("[[8]]", "8"))["tables"]}  # 처음 글에 없는 표까지 읽었다
         with use_llm(FakeLlm({"ingest.tables": [reply, reply]})):
             out, doubts = vote_tables(1, b"1", TABLE_PAGE)
         self.assertEqual(out, TABLE_PAGE)
@@ -283,23 +283,23 @@ class TableVoteTest(unittest.TestCase):
     def test_doubts_carry_the_page_and_reread_replaces_them(self):
         from ..ingest.graph import read_pages, reread
 
-        other = lambda cell: table_reply(("board", "result"), (cell, "3"), ("[[1, 1]]", "1"))  # noqa: E731
+        other = lambda cell: table_reply(("cells", "result"), (cell, "3"), ("[[1, 1]]", "1"))  # noqa: E731
         scripts = {"ingest.transcribe": [{"readable": True, "text": "첫 장"}, {"readable": True, "text": TABLE_PAGE}, {"readable": True, "text": TABLE_PAGE}],
-                   "ingest.tables": [other("[[9]]"), other("[[8]]"), table_reply(("board", "result"), ("[[4, 4, 4, 0, 2, 2, 0, 0]]", "3"), ("[[1, 1]]", "1"))] * 1 + [table_reply(("board", "result"), ("[[4, 4, 4, 0, 2, 2, 0, 0]]", "3"), ("[[1, 1]]", "1"))]}
+                   "ingest.tables": [other("[[9]]"), other("[[8]]"), table_reply(("cells", "result"), ("[[7, 7, 7, 1, 5, 5, 1, 1]]", "3"), ("[[1, 1]]", "1"))] * 1 + [table_reply(("cells", "result"), ("[[7, 7, 7, 1, 5, 5, 1, 1]]", "3"), ("[[1, 1]]", "1"))]}
         with use_llm(FakeLlm(scripts)), patch.object(ocr_tool, "run_ocr", side_effect=[]):
             done = read_pages(None, [("a.png", b"1"), ("b.png", b"2")])
             [doubt] = done["table_doubts"]  # 두 번은 함께 불러 어느 쪽이 [[9]]인지는 정해지지 않는다
             self.assertEqual((doubt["where"], doubt["page"]), ("2번째 장 표", 1))
-            self.assertTrue(doubt["note"].startswith("1번째 줄 1번째 칸을 읽을 때마다 다르게 읽었어요: [[4, 4, 4, 0, 2, 2, 0, 0]] / "), doubt)
-            self.assertEqual(set(doubt["note"].split(": ", 1)[1].split(" / ")), {"[[4, 4, 4, 0, 2, 2, 0, 0]]", "[[9]]", "[[8]]"})
+            self.assertTrue(doubt["note"].startswith("1번째 줄 1번째 칸을 읽을 때마다 다르게 읽었어요: [[7, 7, 7, 1, 5, 5, 1, 1]] / "), doubt)
+            self.assertEqual(set(doubt["note"].split(": ", 1)[1].split(" / ")), {"[[7, 7, 7, 1, 5, 5, 1, 1]]", "[[9]]", "[[8]]"})
             reread(done, 1)
         self.assertEqual(done["table_doubts"], [])  # 다시 읽은 장은 새 결과로 바꾼다
 
     def test_reread_keeps_other_pages_doubts(self):
         from ..ingest.graph import read_pages, reread
 
-        bad = lambda cell: table_reply(("board", "result"), (cell, "3"), ("[[1, 1]]", "1"))  # noqa: E731
-        good = table_reply(("board", "result"), ("[[4, 4, 4, 0, 2, 2, 0, 0]]", "3"), ("[[1, 1]]", "1"))
+        bad = lambda cell: table_reply(("cells", "result"), (cell, "3"), ("[[1, 1]]", "1"))  # noqa: E731
+        good = table_reply(("cells", "result"), ("[[7, 7, 7, 1, 5, 5, 1, 1]]", "3"), ("[[1, 1]]", "1"))
         scripts = {"ingest.transcribe": [{"readable": True, "text": TABLE_PAGE}] * 3, "ingest.tables": [bad("[[9]]"), bad("[[8]]"), bad("[[7]]"), bad("[[6]]"), good, good]}
         with use_llm(FakeLlm(scripts)), patch.object(ocr_tool, "run_ocr", side_effect=[]):
             done = read_pages(None, [("a.png", b"1"), ("b.png", b"2")])

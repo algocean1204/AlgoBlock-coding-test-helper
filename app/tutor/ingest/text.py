@@ -66,7 +66,7 @@ def _same(x: str, y: str) -> bool:
     if x == y or x.startswith(y) or y.startswith(x):
         return x == y
     xs, ys = re.findall(r"\d+", x), re.findall(r"\d+", y)
-    if len(xs) == len(ys) and xs != ys:  # 수만 다른 줄('2번 앱을 …' / '3번 앱을 …')은 다른 줄이다(문제의 수는 한 글자도 틀리면 안 된다).
+    if len(xs) == len(ys) and xs != ys:  # 수만 다른 줄('2번 상자를 …' / '3번 상자를 …')은 다른 줄이다(문제의 수는 한 글자도 틀리면 안 된다).
         return False  # 글자 읽기가 수 안의 글자를 다르게 읽은 줄('11초'/'1l초', '100,000'/'100,00O')도 다른 줄로 본다: 겹친 줄이 한 번 더 남을 뿐 글이 빠지지는 않는다
     return min(len(x), len(y)) >= 6 and SequenceMatcher(None, x, y, autojunk=False).ratio() >= 0.85
 
