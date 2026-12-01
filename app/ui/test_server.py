@@ -2255,18 +2255,18 @@ def two_step_checking_state() -> None:
             assert in_prepare.wait(10)
             body = call("/api/state", id=pid)[1]["problem"]
             assert body["preparing"] and not body.get("checking"), body
-            assert call("/api/prep", id=pid) == (200, {"id": pid, "preparing": True, "checking": False})
+            assert call("/api/prep", id=pid) == (200, {"id": pid, "preparing": True, "checking": False, "tries": []})
             release.set()
             assert in_recheck.wait(10)
             body = call("/api/state", id=pid)[1]["problem"]
             assert body.get("checking") is True and not body["preparing"], body
-            assert call("/api/prep", id=pid)[1] == {"id": pid, "preparing": False, "checking": True}
+            assert call("/api/prep", id=pid)[1] == {"id": pid, "preparing": False, "checking": True, "tries": []}
             release_check.set()
             quiet(pid, in_recheck)
             body = call("/api/state", id=pid)[1]["problem"]
             assert not body.get("checking") and not body["preparing"], body
             prep = call("/api/prep", id=pid)[1]
-            assert prep == {"id": pid, "preparing": False, "checking": False} and len(json.dumps(prep)) < 1024
+            assert prep == {"id": pid, "preparing": False, "checking": False, "tries": []} and len(json.dumps(prep)) < 1024
             try:
                 call("/api/prep", id="no-such-problem")
                 raise AssertionError("없는 문제의 준비 표시를 돌려줬다")
@@ -3533,6 +3533,31 @@ def example_reread() -> None:
     assert fake.calls == [] and server.PROBLEMS[plain].check["doubts"] == failed["doubts"]
     for one in (pid, plain, program):
         call("/api/problems/delete", id=one)
+
+
+def prep_progress() -> None:
+    """준비의 진행과 만든 테스트: 준비 중에 풀이 가이드를 예시로 채점한 결과(tries)가 상태와 준비 폴링에 실리고, 준비가 아닐 때의 채점은 세지 않는다.
+    등록한 문제의 상태에는 대조로 만든 숨은 테스트(made_cases. 긴 값은 줄여서)와 효율성 테스트 수(made_large)가 실린다(수정 화면이 보인다)."""
+    pid = server.register(GOOD)["id"]
+    server.PREPARING.add(pid)
+    try:
+        server.verify(pid, "def solution(a, b):\n    return a - b")
+        server.verify(pid, "def solution(a, b):\n    return a + b")
+        server.verify(pid, "def solution(a, b):\n    return a + b", quick=True)  # 블록 확인은 세지 않는다
+        assert call("/api/prep", id=pid)[1]["tries"] == ["failed", "passed"]
+        assert call("/api/state", id=pid)[1]["problem"]["tries"] == ["failed", "passed"]
+    finally:
+        server.PREPARING.discard(pid)
+    server.verify(pid, "def solution(a, b):\n    return a + b")
+    assert server.TRIES[pid] == ["failed", "passed"]  # 준비가 아닐 때(수정의 다시 채점 등)는 세지 않는다
+    long = "[" + ", ".join(["7"] * 200) + "]"
+    rows = [*server.PROBLEMS[pid].cases, {"id": "m1", "kind": "accuracy", "tag": "edge", "input": "[0, 0]", "expected": "0", "made": True},
+            {"id": "m2", "kind": "accuracy", "tag": "random", "input": long, "expected": "1400", "made": True}, {"id": "e1", "kind": "efficiency", "gen": 0, "made": True}]
+    server.set_row(pid, cases=rows)
+    got = call("/api/state", id=pid)[1]["problem"]
+    assert got["made_cases"][0] == {"tag": "edge", "input": "[0, 0]", "expected": "0"} and got["made_large"] == 1, got["made_cases"]
+    assert got["made_cases"][1]["input"] == long[:300] + f"… ({len(long):,}자)" and len(got["own_cases"]) == 2, got["made_cases"][1]
+    call("/api/problems/delete", id=pid)
 
 
 def color_tokens() -> None:
@@ -5680,6 +5705,7 @@ def main() -> None:
     read_check()
     figure_store()
     example_reread()
+    prep_progress()
     figure_fetch()
     cross_cases()
     way_saved()
