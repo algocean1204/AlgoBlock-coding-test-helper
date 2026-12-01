@@ -325,6 +325,15 @@ class FigureTest(unittest.TestCase):
         text, kept = mark_page(1, "앞 글 [[FIGURE]] 뒤 글\n[[FIGURE]]", [[1, 1, 50, 50], [2, 2, 60, 60]])  # 다른 글과 한 줄에 적힌 표시는 제 줄로
         self.assertEqual((text, [f["k"] for f in kept]), ("앞 글\n[[FIGURE 1.1]]\n뒤 글\n[[FIGURE 1.2]]", [1, 2]))
 
+    def test_broken_figure_answers_keep_the_text(self):
+        from ..ingest.graph import read_pages
+
+        for figures in (None, 3, "없음", [[0, 0, 1e400, 50]], [{"x0": float("nan"), "y0": 0, "x1": 9, "y1": 9}]):
+            reply = {"readable": True, "text": "두 수를 더한다\n[[FIGURE]]\n끝", "figures": figures}
+            with use_llm(FakeLlm({"ingest.transcribe": [reply]})), patch.object(ocr_tool, "run_ocr", side_effect=[]):
+                done = read_pages(None, [("a.png", b"1")])
+            self.assertEqual((done["body"], done["figures"]), ("두 수를 더한다\n끝", []), figures)
+
     def test_figure_box_reads_loose_shapes(self):
         from ..ingest.transcribe import figure_box
 

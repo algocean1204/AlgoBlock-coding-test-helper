@@ -40,7 +40,8 @@ def transcribe_page(page_no: int, image: bytes) -> tuple[str, list[list[int] | N
         raise IngestError(f"{page_no}번째 장을 읽지 못했어요. 다시 올리거나 그 장의 글을 직접 붙여 넣어 주세요.") from None
     if not got.readable or not got.text.strip() or _NOT_READ.fullmatch(got.text.strip()):  # 글 대신 모델의 설명 한 줄이면 못 읽은 것이다(다시 읽는다)
         raise IngestError(f"{page_no}번째 장을 읽지 못했어요. 다시 올리거나 그 장의 글을 직접 붙여 넣어 주세요.")
-    return got.text.strip(), [figure_box(box) for box in got.figures if isinstance(got.figures, list)]
+    boxes = got.figures if isinstance(got.figures, list) else []  # null·수 하나 같은 답은 그림이 없는 것으로(글은 그대로 쓴다)
+    return got.text.strip(), [figure_box(box) for box in boxes]
 
 
 def figure_box(box) -> list[int] | None:
@@ -49,6 +50,6 @@ def figure_box(box) -> list[int] | None:
     values = [box.get(key) for key in ("x0", "y0", "x1", "y1")] if isinstance(box, dict) else box if isinstance(box, list | tuple) and len(box) == 4 else None
     try:
         x0, y0, x1, y1 = (min(1000, max(0, round(float(value)))) for value in values or [])
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # 글, 빈 값, 무한대
         return None
     return [x0, y0, x1, y1] if x1 - x0 >= 10 and y1 - y0 >= 10 else None
