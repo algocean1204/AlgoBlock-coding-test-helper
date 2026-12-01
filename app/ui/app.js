@@ -1608,7 +1608,9 @@ function renderCheckLine(p) {
   const parts = p.sample ? [] : [p.preparing ? "풀이 준비 중" : p.checking ? "숨은 테스트 만드는 중" : "", hold ? "문제 글로 보이지 않아 풀이 준비를 미뤘어요" : "", madeLine(c), p.verified_name ? `검증: ${p.verified_name}` : "", c.why && p.verified !== "all" ? String(c.why) : "", p.prepare_failed && !p.preparing ? "튜터가 풀이 순서를 준비하지 못했어요." : "",
     better ? "튜터의 풀이를 더 정확한 것으로 바꿀 수 있어요" : "", better ? "다시 준비하면 대화·해설·블록 칸은 처음부터예요(코드 칸과 제출 기록은 남아요)" : ""].filter(Boolean).map(esc); // 준비가 실패로 끝났으면 말하고 다시 준비하는 길을 둔다
   if (p.preparing) parts[0] += ` <span class="secs" data-since="${S.prepAt}">${since(S.prepAt)}초</span> · 보통 1분 안팎`; // 다른 기다림 표시처럼 지난 초
-  $("p-check").innerHTML = parts.length ? `${p.preparing || p.checking ? DOTS : ""}<span>${parts.join(" · ")}</span>${p.prepare_failed && !p.preparing ? ' <button type="button" class="btn small" id="prep-again-top" data-model>다시 준비</button>' : ""}${better ? ' <button type="button" class="btn small" id="swap-guide" data-model>다시 준비</button>' : ""}${hold ? ' <button type="button" class="btn small" id="prep-hold" data-model data-ai>준비 시작</button>' : ""}` : "";
+  const doubts = !p.sample && p.verified !== "all" && Array.isArray(c.doubts) ? c.doubts.filter((d) => d && d.where && d.note) : []; // 대조가 남긴 확인이 필요한 곳(예시가 풀이와 맞지 않음, 원본과 다르게 읽힌 예시 등)
+  const doubtList = doubts.length ? `<ul class="check-doubts" aria-label="확인이 필요한 곳">${doubts.slice(0, 6).map((d) => `<li>${esc(d.where)}: ${esc(d.note)}</li>`).join("")}${doubts.length > 6 ? `<li>그 밖에 ${doubts.length - 6}곳</li>` : ""}</ul>` : "";
+  $("p-check").innerHTML = parts.length ? `${p.preparing || p.checking ? DOTS : ""}<span>${parts.join(" · ")}</span>${p.prepare_failed && !p.preparing ? ' <button type="button" class="btn small" id="prep-again-top" data-model>다시 준비</button>' : ""}${better ? ' <button type="button" class="btn small" id="swap-guide" data-model>다시 준비</button>' : ""}${hold ? ' <button type="button" class="btn small" id="prep-hold" data-model data-ai>준비 시작</button>' : ""}${doubtList}` : "";
   $("p-check").hidden = !parts.length;
 }
 

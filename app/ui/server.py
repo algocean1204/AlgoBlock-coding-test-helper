@@ -514,8 +514,15 @@ def cross_run(pid: str, code: str, brute: str, maker: str, bounds: list, gen: in
 def cross_done(pid: str, verdict: dict, gen: int | None = None) -> None:
     """대조 결과(검증, 쓴 호출 수와 급, 확인이 필요한 곳, 까닭)를 문제에 남긴다. 다음에 열 때 다시 대조하지 않는다. gen은 cross_run과 같다.
     정석 풀이가 예시를 끝내 통과하지 못했으면(examples_failed) 원본 이미지에서 예시를 다시 읽어 견준 결과를 확인이 필요한 곳에 더한다."""
+    if gen is not None and GEN[pid] != gen:  # 그사이 글을 고쳤거나 언어를 바꿨다: 남기지 않는다(다시 읽기도 하지 않는다)
+        return
     if verdict.get("examples_failed"):
-        verdict = {**verdict, "doubts": [*(verdict.get("doubts") or []), *reread_examples(pid)]}
+        try:
+            again = reread_examples(pid)
+        except Exception as exc:  # noqa: BLE001 - 덤이다: 실패해도 대조 결과는 남긴다
+            print(f"reread {pid}: {type(exc).__name__}: {exc}"[:300], file=sys.stderr)
+            again = []
+        verdict = {**verdict, "doubts": [*(verdict.get("doubts") or []), *again]}
     with FILE_LOCK_ROWS:
         if gen is None or GEN[pid] == gen:
             set_row(pid, check={**verdict, "at": now()}, pending=None)
@@ -554,6 +561,8 @@ def reread_examples(pid: str) -> list[dict]:
     short = lambda text: text if len(text) <= 120 else text[:117] + "…"  # noqa: E731
     pairs = list(zip(shown, found)) if len(found) == len(shown) else [
         (case, next((new for new in found if value(new["input"]) == value(case["input"])), None)) for case in shown]
+    if not any(new is not None for _, new in pairs):  # 견준 예시가 하나도 없다: 같다고 말하지 않는다
+        return [{"where": "예시", "note": f"원본을 다시 읽었지만 예시 수가 달라 견주지 못했어요(지금 {len(shown)}개, 원본 {len(found)}개). 원본과 견줘 주세요."}]
     out = []
     for case, new in pairs:
         if new is None:

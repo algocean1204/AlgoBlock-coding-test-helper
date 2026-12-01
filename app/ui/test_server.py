@@ -3502,16 +3502,33 @@ def example_reread() -> None:
     with use_llm(FakeLlm({"ingest.tables": [table([["1", "2", "3"], ["5", "5", "11"]])]})):
         server.cross_done(pid, failed)
     assert server.PROBLEMS[pid].check["doubts"][1:] == [{"where": "예시", "note": "원본을 다시 읽어도 예시는 같아요. AI가 문제(그림의 규칙 포함)를 잘못 이해했을 수 있어요."}]
-    with use_llm(FakeLlm({"ingest.tables": [table([["5", "4", "9"]])]})):  # 예시 수가 다르면 입력이 같은 것끼리만 견준다(없으면 말하지 않는다)
+    with use_llm(FakeLlm({"ingest.tables": [table([["5", "5", "11"]])]})):  # 예시 수가 다르면 입력이 같은 것끼리만 견준다
         server.cross_done(pid, failed)
     assert server.PROBLEMS[pid].check["doubts"][1:] == [{"where": "예시", "note": "원본을 다시 읽어도 예시는 같아요. AI가 문제(그림의 규칙 포함)를 잘못 이해했을 수 있어요."}]
+    with use_llm(FakeLlm({"ingest.tables": [table([["5", "4", "9"]])]})):  # 견줄 짝이 하나도 없으면 같다고 말하지 않는다
+        server.cross_done(pid, failed)
+    assert server.PROBLEMS[pid].check["doubts"][1:] == [{"where": "예시", "note": "원본을 다시 읽었지만 예시 수가 달라 견주지 못했어요(지금 2개, 원본 1개). 원본과 견줘 주세요."}]
+    server.GEN[pid] += 1
+    fake = FakeLlm({})
+    with use_llm(fake):
+        server.cross_done(pid, failed, gen=server.GEN[pid] - 1)  # 그사이 글이 바뀐 옛 대조: 다시 읽지도 남기지도 않는다
+    assert fake.calls == [] and server.PROBLEMS[pid].check["doubts"][1:][0]["note"].startswith("원본을 다시 읽었지만")
+    with patch.object(server, "reread_examples", side_effect=KeyError("n")):  # 다시 읽기가 깨져도 대조 결과는 남긴다
+        server.cross_done(pid, {**failed, "why": "깨져도 남는다"})
+    assert server.PROBLEMS[pid].check["why"] == "깨져도 남는다"
+    many = "\n".join(f"![그림 {n}](fig:{n})" for n in [3, 3, 1, *range(4, 30)])  # 같은 그림은 한 번, 20개까지
+    server.set_row(pid, text=many)
+    server.save_figures(pid, {n: b"\x89PNG\r\n\x1a\nx" for n in range(1, 30)})
+    assert [Path(path).stem for path in server.problem_shape(pid, "python")["figures"]] == [str(n) for n in [3, 1, *range(4, 22)]]
     plain = call("/api/problems/new", title="합 둘", text=text + " (둘)", cases=cases)[1]["id"]
+    program = call("/api/problems/new", title="합 셋", text=text + " (셋)", mode="program", cases=[{"input": "1 2", "expected": "3"}], files=[png])[1]["id"]
     fake = FakeLlm({})
     with use_llm(fake):
         server.cross_done(plain, failed)  # 원본 이미지가 없다
+        server.cross_done(program, failed)  # 표준 입출력 문제는 표를 다시 읽지 않는다
         server.cross_done(pid, {**failed, "examples_failed": False})
     assert fake.calls == [] and server.PROBLEMS[plain].check["doubts"] == failed["doubts"]
-    for one in (pid, plain):
+    for one in (pid, plain, program):
         call("/api/problems/delete", id=one)
 
 
