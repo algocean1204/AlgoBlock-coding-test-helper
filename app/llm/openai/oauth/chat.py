@@ -7,7 +7,7 @@ import urllib.error
 import urllib.request
 
 from app.llm import wire
-from app.llm.errors import LlmError, LlmFailed, LlmNotConfigured, LlmTimeout
+from app.llm.errors import LlmError, LlmFailed, LlmNotConfigured
 from app.llm.openai.oauth.token import RELOGIN, access_token, mark
 from app.llm.parts import responses_input
 

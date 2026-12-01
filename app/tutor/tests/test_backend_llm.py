@@ -144,6 +144,25 @@ class ProviderTest(unittest.TestCase):
             set_transport(None)
         self.assertEqual(seen, [(SLOW_SECONDS, SLOW_TOKENS)] * 4 + [(60.0, 16000)] * 3 + [(900.0, SLOW_TOKENS)])  # 기본을 더 길게 두었으면 그것을 쓴다
         self.assertEqual(str(wire.over(300.0)), "300초를 넘겼습니다.")
+        # OpenAI 키와 ChatGPT 로그인 연결도 호출마다의 제한을 쓰고, 로그인 토큰 갱신의 시간 초과 글은 실제 제한을 적는다
+        from app.llm.openai.api_key import chat as key_chat
+        from app.llm.openai.oauth import chat as oauth_chat
+        from app.llm.openai.oauth import token
+
+        limits = []
+        set_transport(lambda url, headers, body, timeout: limits.append(timeout) or {"output_text": "{}"})
+        try:
+            with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test", "ALGOBLOCK_LLM_TIMEOUT": "90"}):
+                key_chat.complete("gpt-test", [{"role": "user", "content": "가"}], params={"timeout": 480.0})
+                key_chat.complete("gpt-test", [{"role": "user", "content": "가"}], params={})
+                oauth_chat.post_sse("https://example.invalid", {}, {}, 480.0)
+                oauth_chat.post_sse("https://example.invalid", {}, {})
+        finally:
+            set_transport(None)
+        self.assertEqual(limits, [480.0, 90.0, 480.0, 90.0])
+        with mock.patch.dict(os.environ, {"ALGOBLOCK_LLM_TIMEOUT": "90"}), mock.patch.object(token.OPENER, "open", side_effect=TimeoutError):
+            with self.assertRaisesRegex(Exception, "^90초를 넘겼습니다"):
+                token._token({"grant_type": "refresh_token"})
         with mock.patch.dict(os.environ, {"ALGOBLOCK_LLM_TIMEOUT": "1"}):
             FakeLlm({"plan.solve": [{"text": "x"}]}, delay=2).run("plan.solve", [], Reply, None, {"timeout": 5})  # 그 호출의 제한 안이다
             with self.assertRaisesRegex(LlmTimeout, "^1초를 넘겼습니다"):

@@ -1484,6 +1484,18 @@ class HonestCheckTest(unittest.TestCase):
             with use_llm(fake), mock.patch.object(themes, "chosen", lambda stage: (first, "")):
                 self.assertEqual(solve({"ctx": ctx, "strategy": "fresh"}, check), {}, first)
             self.assertEqual(len(fake.calls), 1, first)
+        # 앞서 얻은 풀이(예시를 넘지 못한 것)는 뒤 호출이 잘리거나 다른 실패로 끝나도 버리지 않는다(시도를 다 쓴 것과 같다). 사용자 방법 따르기면 지금 계획을 지킨다
+        failed = {"configurable": {"check": lambda pid, code, quick=False: {"status": "failed", "cases": []}}}
+        cut = LlmFailed("모델이 답을 끝내지 못했습니다.")
+        for scripts, calls in (([reply, cut, cut], 3), ([reply, LlmFailed("모양이 맞지 않습니다.")], 2)):
+            fake = FakeLlm({"plan.solve": scripts})
+            with use_llm(fake):
+                got = solve({"ctx": ctx, "strategy": "fresh"}, failed)
+            self.assertEqual(((got["solution"].code, got["solution"].verified), len(fake.calls)), ((CPP_CODE, False), calls), scripts)
+        fake = FakeLlm({"plan.solve": [{**reply, "followed": True}, cut, cut]})
+        with use_llm(fake):
+            got = solve({"ctx": replace(ctx, solution=Solution("센다.", ["센다"], CPP_CODE, True)), "strategy": "follow", "follow": "두 번 센다"}, failed)
+        self.assertEqual((got, len(fake.calls)), ({"replanned": "rejected", "result": None}, 3))
 
     def test_guide_sets_tags_and_level(self):
         """뼈대의 태그·단계는 정석 가이드가 코드로 정한 것으로 바꾼다(글의 분류 표시에 끌리지 않게). 둘은 모양을 따지지 않고 받아 쓸 수 있는 값만 쓰고

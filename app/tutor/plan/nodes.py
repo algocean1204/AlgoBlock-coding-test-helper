@@ -45,7 +45,7 @@ def facts(state: MainState):
     return state.get("abstract") or state["ctx"]
 
 
-SOLVE_TRIES = 3  # 처음 한 번 + 채점에서 틀리거나 머리가 시작 코드와 다르면 두 번 더
+SOLVE_TRIES = 3  # 처음 한 번 + 채점에서 틀리거나, 머리가 시작 코드와 다르거나, 답이 잘리거나 시간을 넘기면 두 번 더
 HEAD_DIFFERS = "진입 함수 머리가 시작 코드와 다름"  # 끝내 다르면 예시를 통과하지 못한 가이드로 둔다(채점 결과 자리에 적힌다)
 # 풀이 코드를 고쳐 다시 쓸 수 있는 결과(사용자 코드 탓의 채점 + 진입 함수 없음 + 머리 불일치). 그 밖(도구·케이스 없음, 인자 형 미지원)은 다시 써도 채점되지 않는다
 REWRITABLE = ("failed", "timeout", "compile_error", "runtime_error", "entry_missing", HEAD_DIFFERS)
@@ -76,7 +76,8 @@ def solve(state: MainState, config) -> dict:
     모델이 실패하면 가이드 없이 간다(블록은 예전 방식으로 짠다).
     사용자 방법 따르기에서 그 방법으로 못 풀면(followed=false, 또는 채점 실패) 지금 계획을 지킨다.
     채점에서 틀리면 한 급 올려 다시 푼다(작음 → 가운데 → 큼. 과정의 급이 이미 가운데 이상이면 첫 다시 풀기는 그 급 그대로). 쓴 급은 대조 결과(tiers)에 남는다.
-    호출이 답을 끝내지 못했거나 시간을 넘겼을 때도(어려운 문제) 큰 급이 아니면 같은 차례로 한 급 올려 다시 푼다. 끝내 얻은 풀이가 없으면 가이드 없이 간다.
+    호출이 답을 끝내지 못했거나 시간을 넘겼을 때도(어려운 문제) 큰 급이 아니면 같은 차례로 한 급 올려 다시 푼다. 그 밖의 실패나 큰 급의 실패는
+    앞서 얻은 풀이가 있으면 시도를 다 쓴 것처럼 그 풀이로 가고(사용자 방법 따르기면 지금 계획을 지킨다), 없으면 가이드 없이 간다.
     """
     ctx, strategy = state["ctx"], state.get("strategy") or "fresh"
     if ctx.canonical is not None and strategy in ("fresh", "canonical"):
@@ -95,11 +96,15 @@ def solve(state: MainState, config) -> dict:
     for _ in range(SOLVE_TRIES):
         try:
             got: Solved = llm(model).use(solve_messages(state, retry), solved_schema(state), task="plan.solve")
-        except LlmError as exc:  # 생각하다 답 길이를 다 썼거나 시간을 넘겼다(어려운 문제): 큰 급이 아니면 한 급 올려 다시 푼다. 다른 실패는 가이드 없이 간다
-            if used == "large" or not (isinstance(exc, LlmTimeout) or UNFINISHED in str(exc)):
+        except LlmError as exc:
+            if used != "large" and (isinstance(exc, LlmTimeout) or UNFINISHED in str(exc)):  # 생각하다 답 길이를 다 썼거나 시간을 넘겼다(어려운 문제): 한 급 올려 다시 푼다
+                used, model = climb(next(up, "large"), first)
+                continue
+            if got is None:  # 얻은 풀이가 없다: 가이드 없이 간다
                 return {}
-            used, model = climb(next(up, "large"), first)
-            continue
+            if strategy == "follow":
+                return {"replanned": "rejected", "result": None}
+            break  # 앞서 얻은 풀이(예시를 넘지 못한 것)로 간다. 시도를 다 쓴 것과 같다
         tiers.append(used)
         code = strip_fence(got.code or "").strip("\n")
         got = replace(got, code=code)

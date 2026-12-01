@@ -20,11 +20,10 @@ from .themes import pick
 _current: ContextVar[Any] = ContextVar("algoblock_llm", default=None)
 
 
-# 풀이 준비에서 전체 코드를 쓰는 호출. 어려운 문제는 60초를 넘겼다(작은 급 53초, 한 급 올리면 60초에서 끊김).
-# 제한을 늘리자 한 급 올린 풀이가 140초 동안 생각하다 답 길이(16,000토큰)를 다 써 끝내지 못했고, 가이드 없이 블록을 나누는 호출도 60초를 넘겼다
+# 풀이 준비에서 전체 코드를 쓰는 호출. 어려운 문제에서는 60초를 넘기거나, 생각하다 답 길이(16,000토큰)를 다 써 답을 끝내지 못했다
 SLOW_TASKS = {"plan.solve", "plan.brute", "plan.cases", "plan.draft_blocks"}
-SLOW_SECONDS = 480.0  # 대개 뒤에서 도는 준비라 화면이 기다리지 않는다. 공급자가 스트리밍을 요구하는 길이(10분)보다 짧게
-SLOW_TOKENS = 32000  # 생각 토큰도 답 길이에 든다
+SLOW_SECONDS = 480.0  # 공급자가 스트리밍을 요구하는 길이(10분)보다 짧게. 대화 중 사용자 방법으로 다시 짜는 요청은 이만큼 기다릴 수 있다
+SLOW_TOKENS = 32000  # 생각 토큰도 답 길이에 든다. Claude 연결만 보낸다(OpenAI 연결은 답 길이 상한을 보내지 않는다)
 
 
 def timeout_seconds() -> float:
