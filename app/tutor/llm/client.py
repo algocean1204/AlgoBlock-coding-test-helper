@@ -1,4 +1,4 @@
-"""llm(모델).use(...) 한 번이 모델 노드 하나다. 제한 시간은 60초(ALGOBLOCK_LLM_TIMEOUT). 풀이 준비에서 코드를 쓰는 호출(SLOW_TASKS)만 SLOW_SECONDS다.
+"""llm(모델).use(...) 한 번이 모델 노드 하나다. 제한 시간은 60초(ALGOBLOCK_LLM_TIMEOUT). 풀이 준비에서 코드를 쓰는 호출(SLOW_TASKS)만 SLOW_SECONDS이고 답 길이도 SLOW_TOKENS까지다.
 
 schema가 None이면 글 모드다. JSON을 요구하지 않고 모델 글을 그대로 돌려준다.
 
@@ -20,8 +20,11 @@ from .themes import pick
 _current: ContextVar[Any] = ContextVar("algoblock_llm", default=None)
 
 
-SLOW_TASKS = {"plan.solve", "plan.brute", "plan.cases"}  # 풀이 준비에서 전체 코드를 쓰는 호출. 어려운 문제는 60초를 넘겼다(작은 급 53초, 한 급 올리면 60초에서 끊김)
-SLOW_SECONDS = 300.0  # 뒤에서 도는 준비라 화면이 기다리지 않는다. 공급자가 스트리밍을 요구하는 길이(10분)보다 짧게
+# 풀이 준비에서 전체 코드를 쓰는 호출. 어려운 문제는 60초를 넘겼다(작은 급 53초, 한 급 올리면 60초에서 끊김).
+# 제한을 늘리자 한 급 올린 풀이가 140초 동안 생각하다 답 길이(16,000토큰)를 다 써 끝내지 못했고, 가이드 없이 블록을 나누는 호출도 60초를 넘겼다
+SLOW_TASKS = {"plan.solve", "plan.brute", "plan.cases", "plan.draft_blocks"}
+SLOW_SECONDS = 480.0  # 대개 뒤에서 도는 준비라 화면이 기다리지 않는다. 공급자가 스트리밍을 요구하는 길이(10분)보다 짧게
+SLOW_TOKENS = 32000  # 생각 토큰도 답 길이에 든다
 
 
 def timeout_seconds() -> float:
@@ -150,6 +153,7 @@ class _Using:
         params.setdefault("effort", effort)
         if task in SLOW_TASKS:
             params.setdefault("timeout", max(SLOW_SECONDS, timeout_seconds()))
+            params.setdefault("max_tokens", SLOW_TOKENS)
         if self.fake is not None:
             return self.fake.run(task or model, messages, schema, images, {**params, "model": model})
         return _backend_use(model, messages, schema, task=task, images=images, **params)

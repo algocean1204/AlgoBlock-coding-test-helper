@@ -14,7 +14,7 @@ from ..common.talk_prompts import weak_pitfalls
 from ..common.talk_rules import UNRUN_FIX, unrun_why
 from ..debug.rules import error_tail, symptom
 from ..knowledge.ontology import SKILLS, known_patterns, known_skills, known_techniques, pattern_context, size_rule, skill_name
-from ..llm import LlmError, llm, model_name, themes
+from ..llm import LlmError, LlmTimeout, llm, model_name, themes
 from ..output_check.nodes import strip_fence
 from ..state import Abstract, BlockPlan, CaseMaker, DraftedBlocks, ErrorInfo, LabeledSolved, MainState, MendedHints, Solution, Solved, Written
 from .prompts import abstract_text, brute_messages, draft_messages, gate_messages, hint_messages, maker_messages, solve_messages, solved_schema
@@ -57,6 +57,9 @@ def verified_by(report: dict | None) -> bool | None:
     return True if status == "passed" else False if status in REWRITABLE else None
 
 
+UNFINISHED = "답을 끝내지 못했"  # 연결이 답이 잘렸을 때(max_tokens) 내는 글("모델이 답을 끝내지 못했습니다.")
+
+
 def head_differs(state: MainState, code: str) -> bool:
     """함수 방식에서 시작 코드에 진입 함수 머리가 있는데, 가이드 코드의 머리가 인자 이름·차례가 다르거나 없다.
     시작 코드대로 쓴 블록이 계획 코드와 이어지면 이름이 어긋나 NameError였다."""
@@ -73,6 +76,7 @@ def solve(state: MainState, config) -> dict:
     모델이 실패하면 가이드 없이 간다(블록은 예전 방식으로 짠다).
     사용자 방법 따르기에서 그 방법으로 못 풀면(followed=false, 또는 채점 실패) 지금 계획을 지킨다.
     채점에서 틀리면 한 급 올려 다시 푼다(작음 → 가운데 → 큼. 과정의 급이 이미 가운데 이상이면 첫 다시 풀기는 그 급 그대로). 쓴 급은 대조 결과(tiers)에 남는다.
+    호출이 답을 끝내지 못했거나 시간을 넘겼을 때도(어려운 문제) 큰 급이 아니면 같은 차례로 한 급 올려 다시 푼다. 끝내 얻은 풀이가 없으면 가이드 없이 간다.
     """
     ctx, strategy = state["ctx"], state.get("strategy") or "fresh"
     if ctx.canonical is not None and strategy in ("fresh", "canonical"):
@@ -91,8 +95,11 @@ def solve(state: MainState, config) -> dict:
     for _ in range(SOLVE_TRIES):
         try:
             got: Solved = llm(model).use(solve_messages(state, retry), solved_schema(state), task="plan.solve")
-        except LlmError:
-            return {}
+        except LlmError as exc:  # 생각하다 답 길이를 다 썼거나 시간을 넘겼다(어려운 문제): 큰 급이 아니면 한 급 올려 다시 푼다. 다른 실패는 가이드 없이 간다
+            if used == "large" or not (isinstance(exc, LlmTimeout) or UNFINISHED in str(exc)):
+                return {}
+            used, model = climb(next(up, "large"), first)
+            continue
         tiers.append(used)
         code = strip_fence(got.code or "").strip("\n")
         got = replace(got, code=code)
@@ -109,7 +116,7 @@ def solve(state: MainState, config) -> dict:
     else:
         if strategy == "follow":
             return {"replanned": "rejected", "result": None}  # 사용자 방법으로는 통과하는 코드를 못 썼다
-    if not got.code.strip() or not got.approach.strip():
+    if got is None or not got.code.strip() or not got.approach.strip():
         return {}
     crossed = ""
     if cross is not None and check is not None and strategy in ("fresh", "canonical") and cross.mode(ctx.problem_id):

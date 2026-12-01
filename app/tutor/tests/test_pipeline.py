@@ -1464,6 +1464,27 @@ class HonestCheckTest(unittest.TestCase):
             self.assertEqual(((got["solution"].code, got["solution"].verified), len(seen)), (want, runs))
             self.assertIn(starter, fakes.prompt(fake, "plan.solve"))
 
+    def test_guide_climbs_when_the_answer_does_not_finish(self):
+        """풀이 호출이 답을 끝내지 못했거나 시간을 넘기면(어려운 문제) 한 급 올려 다시 푼다. 큰 급에서 실패하거나 다른 실패면 가이드 없이 간다."""
+        from unittest import mock
+
+        from ..llm import FakeLlm, themes, use_llm
+        from ..plan.nodes import solve
+
+        reply = {"clues": [], "approach": "센다.", "steps": ["센다"], "code": CPP_CODE}
+        ctx = fakes.context(problem_text=fakes.CPP_PROBLEM, language="cpp")
+        check = {"configurable": {"check": lambda pid, code, quick=False: {"status": "passed"}}}
+        fake = FakeLlm({"plan.solve": [LlmFailed("모델이 답을 끝내지 못했습니다."), LlmTimeout("480초를 넘겼습니다."), reply]})
+        with use_llm(fake):
+            got = solve({"ctx": ctx, "strategy": "fresh"}, check)
+        self.assertEqual((got["solution"].code, got["solution"].verified), (CPP_CODE, True))
+        self.assertEqual([c["params"]["model"] for c in fake.calls], [themes.model_of("small"), themes.model_of("middle"), themes.model_of("large")])
+        for first, scripts in (("large", [LlmFailed("모델이 답을 끝내지 못했습니다."), reply]), ("small", [LlmFailed("모양이 맞지 않습니다."), reply])):
+            fake = FakeLlm({"plan.solve": scripts})
+            with use_llm(fake), mock.patch.object(themes, "chosen", lambda stage: (first, "")):
+                self.assertEqual(solve({"ctx": ctx, "strategy": "fresh"}, check), {}, first)
+            self.assertEqual(len(fake.calls), 1, first)
+
     def test_guide_sets_tags_and_level(self):
         """뼈대의 태그·단계는 정석 가이드가 코드로 정한 것으로 바꾼다(글의 분류 표시에 끌리지 않게). 둘은 모양을 따지지 않고 받아 쓸 수 있는 값만 쓰고
         (null·"2"·2.0·"bfs"로 가이드를 잃지 않는다), 가이드가 주지 않은 것과 사용자 방법의 가이드는 뼈대 그대로다. 묻지 않는 전략에는 안내도 키도 붙이지 않는다."""
