@@ -117,6 +117,38 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(seen["body"]["system"], "규칙")
         self.assertEqual(seen["body"]["messages"][0]["role"], "user")
 
+    def test_each_call_can_take_its_own_time_limit(self):
+        """풀이 준비에서 코드를 쓰는 호출(plan.solve·plan.brute·plan.cases)은 긴 제한 시간을, 다른 호출은 기본(ALGOBLOCK_LLM_TIMEOUT)을 연결에 넘긴다.
+        시간 초과 글에는 실제 제한을 적는다."""
+        from unittest import mock
+
+        from app.llm import wire
+
+        from ..llm.client import SLOW_SECONDS, FakeLlm, LlmTimeout
+        from ..llm.client import llm as tutor_llm
+
+        seen = []
+
+        def transport(url, headers, body, timeout):
+            seen.append(timeout)
+            return {"content": [{"type": "text", "text": '{"text": "답"}'}]}
+
+        set_transport(transport)
+        try:
+            with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "ant-test", "ALGOBLOCK_LLM_TIMEOUT": "60"}):
+                for task in ("plan.solve", "plan.brute", "plan.cases", "plan.draft_blocks", "ingest.transcribe", "explain.write"):
+                    tutor_llm("claude/claude-sonnet-4").use([{"role": "user", "content": "가"}], Reply, task=task)
+                with mock.patch.dict(os.environ, {"ALGOBLOCK_LLM_TIMEOUT": "900"}):
+                    tutor_llm("claude/claude-sonnet-4").use([{"role": "user", "content": "가"}], Reply, task="plan.solve")
+        finally:
+            set_transport(None)
+        self.assertEqual(seen, [SLOW_SECONDS] * 3 + [60.0] * 3 + [900.0])  # 기본을 더 길게 두었으면 그것을 쓴다
+        self.assertEqual(str(wire.over(300.0)), "300초를 넘겼습니다.")
+        with mock.patch.dict(os.environ, {"ALGOBLOCK_LLM_TIMEOUT": "1"}):
+            FakeLlm({"plan.solve": [{"text": "x"}]}, delay=2).run("plan.solve", [], Reply, None, {"timeout": 5})  # 그 호출의 제한 안이다
+            with self.assertRaisesRegex(LlmTimeout, "^1초를 넘겼습니다"):
+                FakeLlm(delay=2).run("chair.ask", [], Reply)
+
     def test_broken_json_is_asked_again_once(self):
         """긴 JSON에서 따옴표를 풀지 않은 답이 가끔 온다. 서버 오류로 새지 않게 하고 한 번 다시 받는다. 두 번 다 깨지면 llm_failed."""
         from app.llm.errors import LlmFailed

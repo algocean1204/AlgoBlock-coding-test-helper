@@ -26,7 +26,8 @@ STATUS = {
 
 def llm_error(exc: LlmError) -> ErrorInfo:
     if isinstance(exc, LlmTimeout):
-        return ErrorInfo("llm_timeout", "60초를 넘겼어요.")
+        seconds = re.match(r"(\d+(?:\.\d+)?)초", str(exc))  # 연결이 실제 제한 시간을 글 앞에 싣는다
+        return ErrorInfo("llm_timeout", f"{seconds.group(1) if seconds else '60'}초를 넘겼어요.")
     # 공급자 상태 코드는 app/llm(wire.post_json)가 글 끝 괄호에 싣는다: 401·403 → LlmNotConfigured, 429(다시 보내도 안 됨) → LlmFailed
     status = re.search(r"\((\d{3})\)", str(exc))
     if status and status.group(1) in ("401", "403"):

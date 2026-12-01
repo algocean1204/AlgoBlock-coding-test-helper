@@ -42,6 +42,7 @@ def complete(model: str, messages: list[dict], *, images=None, params: dict | No
             "Content-Type": "application/json",
         },
         body,
+        timeout=params.get("timeout"),
     )
     if payload.get("stop_reason") in ("refusal", "max_tokens") and want >= SHORT:
         raise LlmFailed("모델이 답을 끝내지 못했습니다.")  # 잘린 JSON을 모양 오류로 넘기지 않는다
