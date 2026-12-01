@@ -4735,7 +4735,8 @@ def read_check() -> None:
     fake = FakeLlm({"ingest.transcribe": [{"readable": True, "text": good}] * 2, "ingest.tables": [tables("8"), tables("9"), tables("8"), tables("9")]})
     with use_llm(fake), patch.object(ocr_tool, "run_ocr", return_value=""):
         got = call("/api/problems/read", files=[png])[1]
-    assert got["text"] == good and got["doubts"] == [{"where": "1번째 장 표", "note": "2번째 줄 1번째 칸을 읽을 때마다 다르게 읽었어요: 5 / 8 / 9"}], got
+    [doubt] = got["doubts"]  # 두 번은 함께 불러 어느 쪽이 8인지는 정해지지 않는다(값의 차례는 처음 읽은 것이 먼저)
+    assert got["text"] == good and doubt["where"] == "1번째 장 표" and doubt["note"] in [f"2번째 줄 1번째 칸을 읽을 때마다 다르게 읽었어요: 5 / {a} / {b}" for a, b in (("8", "9"), ("9", "8"))], got
     assert [c["task"] for c in fake.calls].count("ingest.transcribe") == 2, fake.calls
 
 
