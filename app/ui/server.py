@@ -1401,14 +1401,14 @@ def read_files(body: dict) -> dict:
     files = files_of(body)
     try:
         done = read_pages(text, files)
-        doubts = read_doubts(done["body"], mode) + ocr_doubts(done)
+        doubts = read_doubts(done["body"], mode) + ocr_doubts(done) + list(done.get("table_doubts") or [])
         page = doubt_page(doubts, done) if doubts and done["used_ocr"] is not True else None  # AI가 연결되지 않았으면 다시 읽을 수 없다
         if page is not None:
             try:
                 reread(done, page)  # 글자 읽기 결과(ocr_text)는 같은 이미지라 그대로 다시 견준다
             except (IngestError, LlmNotConfigured):  # 다시 읽기에 실패하면 처음 읽은 글 그대로(어긋난 곳은 그대로 알린다)
                 pass
-            doubts = read_doubts(done["body"], mode) + ocr_doubts(done)
+            doubts = read_doubts(done["body"], mode) + ocr_doubts(done) + list(done.get("table_doubts") or [])
         return {"text": done["body"], "ocr": done["used_ocr"], "doubts": [{key: value for key, value in d.items() if key != "page"} for d in doubts]}
     except IngestError as exc:
         raise Refuse(str(exc)) from None

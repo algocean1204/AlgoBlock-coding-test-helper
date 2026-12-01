@@ -11,6 +11,7 @@ from functools import cache
 from langgraph.graph import END, START, StateGraph
 
 from .nodes import join_text, merge, read_ocr, split_files, transcribe
+from .tables import vote_tables
 from .transcribe import transcribe_page
 from .state import IngestState
 
@@ -50,8 +51,9 @@ def read_pages(text: str | None, files: list[tuple[str, bytes]]) -> dict:
 def reread(done: dict, index: int) -> str:
     """AI가 읽은 장 하나를 한 번 더 읽어(모델 1회) 그 장의 글을 바꾸고 다시 잇는다. 바뀐 본문을 돌려준다(done도 바꾼다). 실패하면 IngestError."""
     parts = list(done["parts"])
-    parts[index] = transcribe_page(index + 1, done["pages"][index])
+    parts[index], doubts = vote_tables(index + 1, done["pages"][index], transcribe_page(index + 1, done["pages"][index]))
     done["parts"] = parts
+    done["table_doubts"] = [d for d in done.get("table_doubts") or [] if d["page"] != index] + doubts  # 다시 읽은 장의 표 의심만 바꾼다
     done["body"] = merge(IngestState(text=done["text"], parts=parts))["body"]
     return done["body"]
 
