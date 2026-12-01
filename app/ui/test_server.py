@@ -3502,9 +3502,12 @@ def example_reread() -> None:
     with use_llm(FakeLlm({"ingest.tables": [table([["1", "2", "3"], ["5", "5", "11"]])]})):
         server.cross_done(pid, failed)
     assert server.PROBLEMS[pid].check["doubts"][1:] == [{"where": "예시", "note": "원본을 다시 읽어도 예시는 같아요. AI가 문제(그림의 규칙 포함)를 잘못 이해했을 수 있어요."}]
-    with use_llm(FakeLlm({"ingest.tables": [table([["5", "5", "11"]])]})):  # 예시 수가 다르면 입력이 같은 것끼리만 견준다
+    with use_llm(FakeLlm({"ingest.tables": [table([["5", "5", "11"]])]})):  # 예시 수가 다르면 입력이 같은 것끼리만 견준다(짝이 없는 예시 1을 짚는다)
         server.cross_done(pid, failed)
-    assert server.PROBLEMS[pid].check["doubts"][1:] == [{"where": "예시", "note": "원본을 다시 읽어도 예시는 같아요. AI가 문제(그림의 규칙 포함)를 잘못 이해했을 수 있어요."}]
+    assert server.PROBLEMS[pid].check["doubts"][1:] == [{"where": "예시 1", "note": "원본에서 같은 입력의 예시를 찾지 못했어요(지금 2개, 원본 1개). 원본과 견줘 주세요."}]
+    with use_llm(FakeLlm({"ingest.tables": [table([["1", "2", "3"], ["5", "4", "10"], ["7", "7", "14"]])]})):  # 일부만 짝이 맞으면 짝이 없는 예시를 짚고 같다고 하지 않는다
+        server.cross_done(pid, failed)
+    assert server.PROBLEMS[pid].check["doubts"][1:] == [{"where": "예시 2", "note": "원본에서 같은 입력의 예시를 찾지 못했어요(지금 2개, 원본 3개). 원본과 견줘 주세요."}]
     with use_llm(FakeLlm({"ingest.tables": [table([["5", "4", "9"]])]})):  # 견줄 짝이 하나도 없으면 같다고 말하지 않는다
         server.cross_done(pid, failed)
     assert server.PROBLEMS[pid].check["doubts"][1:] == [{"where": "예시", "note": "원본을 다시 읽었지만 예시 수가 달라 견주지 못했어요(지금 2개, 원본 1개). 원본과 견줘 주세요."}]

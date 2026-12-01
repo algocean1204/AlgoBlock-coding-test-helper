@@ -565,7 +565,8 @@ def reread_examples(pid: str) -> list[dict]:
         return [{"where": "예시", "note": f"원본을 다시 읽었지만 예시 수가 달라 견주지 못했어요(지금 {len(shown)}개, 원본 {len(found)}개). 원본과 견줘 주세요."}]
     out = []
     for case, new in pairs:
-        if new is None:
+        if new is None:  # 원본에서 같은 입력을 찾지 못했다(입력을 잘못 읽었을 수 있다): 같다고 말하지 않고 그 예시를 짚는다
+            out.append({"where": f"예시 {case['id']}", "note": f"원본에서 같은 입력의 예시를 찾지 못했어요(지금 {len(shown)}개, 원본 {len(found)}개). 원본과 견줘 주세요."})
             continue
         if value(new["input"]) != value(case["input"]):
             out.append({"where": f"예시 {case['id']}", "note": f"원본을 다시 읽으니 입력이 달라 보여요. 지금: {short(case['input'])}, 원본: {short(new['input'])}. 원본과 견줘 고쳐 주세요."})
