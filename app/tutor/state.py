@@ -185,6 +185,7 @@ class TutorContext:
     starter: str = ""  # 이 언어의 시작 코드(풀이 가이드의 진입 함수 머리를 이것과 같게 묶는다. 없으면 빈 글)
     many_answers: bool = False  # 등록할 때 '답이 여럿일 수 있음'을 켰다(값이 다르면 맞는지 가릴 수 없다). 서버가 아는 값을 받는다(shape)
     traps: list[dict] = field(default_factory=list)  # 이 문제·언어에서 증명된 언어 함정 [{id, what, fix, code, right, fails 또는 varies}]. 기본 문제만. 서버가 아는 값을 받는다(shape)
+    figures: list[str] = field(default_factory=list)  # 문제 글의 그림 파일(PNG) 경로, 글에 나온 차례. 풀이 모델에 그림으로 붙인다. 서버가 아는 값을 받는다(shape)
 
 
 @dataclass

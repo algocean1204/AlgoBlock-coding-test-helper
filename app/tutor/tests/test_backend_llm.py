@@ -316,6 +316,26 @@ class CacheTest(unittest.TestCase):
         self.assertEqual([(r["task"], r["model"], r["effort"], r["cache_read"]) for r in rows], [("plan.solve", "cli/sonnet", "high", 7), ("feedback.analyze", "cli/haiku", None, 7)])
         self.assertEqual((summary(rows)["calls"], summary(rows)["usd"]), (2, 0.0))
 
+    def test_dev_client_reads_no_images_but_plans_without_them(self):
+        """개발용 연결은 그림을 넘기지 못한다: 문제 읽기(ingest.*)는 실패로 알리고(글자 읽기로 넘어간다), 풀이 준비에 붙은 문제 그림은 빼고 글만으로 부른다."""
+        import json
+        import subprocess
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from ..eval.cli_client import ClaudeCli
+        from ..llm import LlmFailed
+
+        said = json.dumps({"result": '{"text": "답"}', "usage": {"input_tokens": 1, "output_tokens": 1}})
+        log = Path(tempfile.mkdtemp(prefix="algoblock-usage-")) / "usage.jsonl"  # 호출 기록은 임시 파일에
+        with mock.patch.dict(os.environ, {"ALGOBLOCK_LLM_USAGE_LOG": str(log)}), mock.patch.object(subprocess, "run", return_value=SimpleNamespace(stdout=said, stderr="")) as ran:
+            with self.assertRaises(LlmFailed):
+                ClaudeCli().run("ingest.transcribe", [{"role": "user", "content": "x"}], Reply, [b"png"], {"model": "claude-sonnet-5-5"})
+            self.assertEqual(ran.call_count, 0)
+            got = ClaudeCli().run("plan.solve", [{"role": "user", "content": "x"}], Reply, [b"png"], {"model": "claude-sonnet-5-5"})
+        self.assertEqual((ran.call_count, got.text), (1, "답"))
+
     def test_claude_ttl_one_hour(self):
         os.environ["ALGOBLOCK_LLM_CACHE_TTL"] = "1h"
         llm("claude/claude-haiku-5-5").use(self.messages, None)

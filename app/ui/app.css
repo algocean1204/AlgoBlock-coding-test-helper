@@ -1014,7 +1014,8 @@ a.lv.done:hover { background: var(--lvc); color: var(--on-lv); filter: brightnes
 .more-menu .code-tools { padding-bottom: 4px; margin-bottom: 2px; border-bottom: 1px solid var(--line); }
 .more-menu .btn { justify-content: flex-start; width: 100%; color: var(--text); }
 .more-menu .confirm { flex-wrap: wrap; row-gap: 6px; padding: 4px 6px; max-width: 260px; } .more-menu .confirm > span { flex-basis: 100%; } .more-menu .confirm .btn { width: auto; } /* 처음부터의 물음은 그 단추 자리에서 */
-.check-line { flex: none; display: flex; align-items: center; gap: 8px; margin: 0 16px 6px; padding: 6px 10px; border-radius: var(--r-md); background: var(--fill); font-size: 13px; line-height: 1.5; }
+.check-line { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 16px 6px; padding: 6px 10px; border-radius: var(--r-md); background: var(--fill); font-size: 13px; line-height: 1.5; }
+.check-doubts { flex-basis: 100%; margin: 0; padding-left: 18px; list-style: disc; font-size: 12.5px; color: var(--muted); }
 .steps .step-do { color: var(--accent-text); }
 #way-title { font-size: 14px; font-weight: 650; color: var(--text); }
 .head-tools { display: inline-flex; gap: 2px; margin-left: auto; }
