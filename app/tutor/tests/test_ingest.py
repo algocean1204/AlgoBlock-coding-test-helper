@@ -72,6 +72,9 @@ class TextTest(unittest.TestCase):
         page2 = "벨트에 오른 상자는 정확히 trave1초 뒤에 내립니다.\n매초 먼저 그 시각에 내릴 상자가 내립니다,\n새 문단"
         self.assertEqual(drop_overlap(page1, page2), (page1, "새 문단"))
         self.assertEqual(drop_overlap("앞\n1 2 3", "1 2 4\n뒤"), ("앞\n1 2 3", "1 2 4\n뒤"))  # 우연히 비슷한 짧은 줄은 겹침이 아니다
+        a, b = "앞\n2번 앱(카카오 뮤직)을 오른쪽으로 한 칸 움직이면 아래와 같이 됩니다.\n[[FIGURE 2.2]]", "3번 앱(카카오 페이)을 오른쪽으로 한 칸 움직이면 아래와 같이 됩니다.\n[[FIGURE 3.1]]\n뒤"
+        self.assertEqual(drop_overlap(a, b), (a, b))  # 수만 다른 비슷한 줄과 그 뒤 그림은 겹침이 아니다
+        self.assertEqual(drop_overlap("앞\n[[FIGURE 0.1]]", "[[FIGURE 1.1]]\n뒤"), ("앞\n[[FIGURE 0.1]]", "[[FIGURE 1.1]]\n뒤"))  # 장 끝과 장 처음의 다른 그림
         self.assertEqual(run(None, [("a.png", b"1"), ("b.png", b"2")], {"ingest.transcribe": [{"readable": True, "text": top}, {"readable": True, "text": bottom}]})[0], top + "\n\n| [4] | 4 |")
 
     def test_pdf_control_characters_become_spaces(self):
@@ -303,3 +306,66 @@ class TableVoteTest(unittest.TestCase):
             self.assertEqual([d["page"] for d in done["table_doubts"]], [0, 1])
             reread(done, 1)
         self.assertEqual([d["page"] for d in done["table_doubts"]], [0])
+
+
+def box(x0, y0, x1, y1):
+    return {"x0": x0, "y0": y0, "x1": x1, "y1": y1}
+
+
+class FigureTest(unittest.TestCase):
+    """그림: 장을 읽을 때 [[FIGURE]] 줄과 자리를 받아 장마다 고유한 표시로 두고, 이은 뒤 ![그림 n](fig:n)로 번호를 매긴다."""
+
+    def test_mark_page_keeps_order_drops_bad_boxes_and_appends_missing_lines(self):
+        from ..ingest.figures import mark_page
+
+        text, kept = mark_page(2, "가\n[[FIGURE]]\n나\n [[FIGURE]] \n다", [[1, 2, 30, 40], None, [5, 5, 50, 50]])
+        self.assertEqual(text, "가\n[[FIGURE 2.1]]\n나\n다\n\n[[FIGURE 2.3]]")  # 자리가 없는 둘째 줄은 지우고, 줄이 없는 셋째 자리는 장 끝에
+        self.assertEqual(kept, [{"page": 2, "k": 1, "box": [1, 2, 30, 40]}, {"page": 2, "k": 3, "box": [5, 5, 50, 50]}])
+        self.assertEqual(mark_page(0, "[[FIGURE]]", []), ("", []))  # 자리 없는 표시는 남기지 않는다
+
+    def test_number_renumbers_in_body_order_and_drops_unknown_marks(self):
+        from ..ingest.figures import number
+
+        body, figures = number("[[FIGURE 1.1]]\n글\n[[FIGURE 0.2]]\n[[FIGURE 3.1]]", [{"page": 0, "k": 2, "box": [0, 0, 9, 9]}, {"page": 1, "k": 1, "box": [1, 1, 8, 8]}])
+        self.assertEqual(body, "![그림 1](fig:1)\n글\n![그림 2](fig:2)\n")
+        self.assertEqual(figures, [{"n": 1, "page": 1, "box": [1, 1, 8, 8]}, {"n": 2, "page": 0, "box": [0, 0, 9, 9]}])
+
+    def test_transcribe_clamps_boxes_and_tiny_boxes_keep_their_place(self):
+        reply = {"readable": True, "text": "앞\n[[FIGURE]]\n가운데\n[[FIGURE]]\n뒤", "figures": [box(-5, 3, 2000, 400), box(10, 10, 15, 15)]}
+        fake = FakeLlm({"ingest.transcribe": [reply]})
+        with use_llm(fake), patch.object(ocr_tool, "run_ocr", side_effect=[]):
+            from ..ingest.graph import read_pages
+
+            done = read_pages(None, [("a.png", b"1")])
+        self.assertEqual(done["body"], "앞\n![그림 1](fig:1)\n가운데\n뒤")  # 1%보다 작은 둘째 자리는 그 줄만 빠진다
+        self.assertEqual(done["figures"], [{"n": 1, "page": 0, "box": [0, 3, 1000, 400]}])
+        self.assertIn("[[FIGURE]]", fakes.prompt(fake, "ingest.transcribe"))
+
+    def test_figure_in_the_overlap_of_two_captures_is_kept_once(self):
+        first = {"readable": True, "text": "맨 앞 문장입니다\n아래 그림과 같습니다\n[[FIGURE]]\n그림 아래 글입니다", "figures": [box(0, 600, 500, 1000)]}
+        second = {"readable": True, "text": "아래 그림과 같습니다\n[[FIGURE]]\n그림 아래 글입니다\n새 글입니다\n[[FIGURE]]", "figures": [box(0, 0, 500, 300), box(0, 500, 400, 900)]}
+        with use_llm(FakeLlm({"ingest.transcribe": [first, second]})), patch.object(ocr_tool, "run_ocr", side_effect=[]):
+            from ..ingest.graph import read_pages
+
+            done = read_pages(None, [("a.png", b"1"), ("b.png", b"2")])
+        self.assertEqual(done["body"], "맨 앞 문장입니다\n아래 그림과 같습니다\n![그림 1](fig:1)\n그림 아래 글입니다\n\n새 글입니다\n![그림 2](fig:2)")
+        self.assertEqual([(f["n"], f["page"]) for f in done["figures"]], [(1, 0), (2, 1)])
+
+    def test_reread_replaces_that_page_figures_and_renumbers(self):
+        from ..ingest.graph import read_pages, reread
+
+        replies = [{"readable": True, "text": "첫 장\n[[FIGURE]]", "figures": [box(0, 0, 100, 100)]},
+                   {"readable": True, "text": "둘째 장\n[[FIGURE]]", "figures": [box(0, 0, 200, 200)]},
+                   {"readable": True, "text": "[[FIGURE]]\n첫 장 다시\n[[FIGURE]]", "figures": [box(0, 0, 300, 300), box(0, 400, 300, 700)]}]
+        with use_llm(FakeLlm({"ingest.transcribe": replies})), patch.object(ocr_tool, "run_ocr", side_effect=[]):
+            done = read_pages(None, [("a.png", b"1"), ("b.png", b"2")])
+            reread(done, 0)
+        self.assertEqual(done["body"], "![그림 1](fig:1)\n첫 장 다시\n![그림 2](fig:2)\n\n둘째 장\n![그림 3](fig:3)")
+        self.assertEqual([(f["n"], f["page"], f["box"][2]) for f in done["figures"]], [(1, 0, 300), (2, 0, 300), (3, 1, 200)])
+
+    def test_ocr_check_ignores_figure_marks(self):
+        from ..ingest.check import ocr_doubts
+
+        with patch.object(ocr_tool, "ocr_ok", return_value=True):
+            done = {"pages": [b"1"], "parts": ["값은 7이다\n[[FIGURE 0.3]]"], "ocr_text": {0: "값은 7이다 5"}}
+            self.assertEqual(ocr_doubts(done), [])  # 표시의 0·3을 AI만 읽은 수로 보지 않는다

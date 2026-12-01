@@ -395,9 +395,20 @@ class Analysis:
 
 
 @dataclass
+class FigureBox:
+    """장 이미지 안의 그림 자리. 너비와 높이를 각각 1000으로 본 정수(x0, y0 왼쪽 위, x1, y1 오른쪽 아래)."""
+
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+
+
+@dataclass
 class PageText:
     text: str
     readable: bool  # 거짓이면 그림에서 글을 읽지 못했다(그때의 text는 문제 글이 아니다). 빠진 답은 형식 실패다(읽었다고 짐작하지 않는다)
+    figures: list[FigureBox] = field(default_factory=list)  # 글 속 [[FIGURE]] 줄과 같은 차례
 
 
 def fail(code: str, message: str) -> dict:

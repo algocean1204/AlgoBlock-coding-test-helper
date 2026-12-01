@@ -294,7 +294,7 @@ function plainTables(text) {
   return lines.join("\n");
 }
 
-function rich(text, headings, program) {
+function rich(text, headings, program, figs) { // figs(n): 그림 n의 주소(없으면 자리 표시만). 그림 주소는 글이 아니라 이 앱이 정한다
   const out = [];
   let pairable = null; // 바로 앞에 놓은 예제 입력 {n, at}(같은 번호의 출력이 오면 두 칸으로 묶는다)
   String(text || "").split(/```[a-zA-Z0-9]*\n?/).forEach((part, i) => {
@@ -331,6 +331,13 @@ function rich(text, headings, program) {
         continue;
       }
       if (!t) { flush("table", "list", "numbered"); continue; } // 빈 줄은 문단만 끊는다. 표와 목록은 다른 글이 올 때까지 잇는다
+      const fig = /^!\[[^\]\n]*\]\(fig:(\d{1,3})\)$/.exec(t); // 문제 글의 그림 한 줄 ![그림 n](fig:n)
+      if (fig) {
+        flush();
+        const src = figs && figs(Number(fig[1]));
+        out.push(src ? `<figure class="fig"><img src="${esc(src)}" alt="그림 ${fig[1]}"></figure>` : `<p class="fig-missing">[그림 ${fig[1]}]</p>`);
+        continue;
+      }
       if (t.startsWith("|") && t.length > 1) { flush("table"); table.push(t); continue; }
       if (/^[-•]\s+/.test(t)) { flush("list"); list.push(t.replace(/^[-•]\s+/, "")); continue; }
       const num = /^(\d{1,2})[.)]\s+(\S.*)$/.exec(t);
@@ -934,9 +941,9 @@ function renderPreview(d) {
   if (!d) return;
   const lines = text.split(LINE_BREAK), program = $("new-mode").value === "program", out = EDIT ? ["sample", "noise"] : ["title", "sample", "noise"];
   const part = (keep) => lines.filter((_, i) => keep(kindAt(d, lines, i))).join("\n");
-  $("preview").innerHTML = rich(part((k) => !out.includes(k)), true, program);
+  $("preview").innerHTML = rich(part((k) => !out.includes(k)), true, program, figSrc);
   const io = part((k) => k === "sample");
-  $("io-raw").innerHTML = io.trim() ? rich(io, true, program) : "";
+  $("io-raw").innerHTML = io.trim() ? rich(io, true, program, figSrc) : "";
   $("io-raw-box").hidden = !io.trim();
 }
 
@@ -1045,6 +1052,8 @@ let FILES = [];
 let filesTouched = false;
 let filesRead = false; // 지금 파일 목록에서 글을 읽어 왔다
 let readBase = null; // 처음 읽어 오기 전에 사용자가 적은 글(다시 읽을 때는 이것만 보낸다. 읽어 온 글이 두 벌이 되지 않게)
+let FIGS = null; // 이번에 읽어 온 글의 그림 {n: PNG 데이터 URL}. null이면 읽지 않았다(수정이면 저장된 그림 그대로)
+const figSrc = (n) => (FIGS ? FIGS[n] : EDIT && EDIT.figures.includes(n) ? `/figure/${EDIT.id}/${n}` : "");
 const kindOf = (name) => (/\.([^.]+)$/.exec(name) || ["", ""])[1].toLowerCase();
 
 function newError(text, conn, field) {
@@ -1079,6 +1088,7 @@ function setFiles(list) {
   filesTouched = false;
   filesRead = false;
   readBase = null;
+  FIGS = null;
   $("read-note").hidden = true;
   renderFiles();
 }
@@ -1113,6 +1123,27 @@ async function filesBody() { // 보관된 원본은 서버에서 다시 받아 �
     if (!blob) { const r = await fetch(x.url); if (!r.ok) throw new Error(x.name); blob = await r.blob(); }
     return { name: x.name, data: await dataUrl(blob) };
   }));
+}
+
+/** 읽어 온 글의 그림: 올린 이미지 가운데 page번째에서 자리(0~1000)를 테두리가 잘리지 않게 조금 넉넉히 잘라 PNG로. {n: 데이터 URL}. 못 자른 그림은 자리 표시로 남는다 */
+async function cropFigures(list) {
+  const pages = FILES.filter((x) => x.image), out = {}, PAD = 8; // 가로·세로의 0.8%
+  for (const f of list || []) {
+    if (!pages[f.page]) continue;
+    try {
+      const img = new Image();
+      img.src = pages[f.page].url;
+      await img.decode();
+      const [x0, y0, x1, y1] = f.box.map((v, i) => Math.round((Math.min(1000, Math.max(0, v + (i < 2 ? -PAD : PAD))) / 1000) * (i % 2 ? img.naturalHeight : img.naturalWidth)));
+      if (x1 - x0 < 2 || y1 - y0 < 2) continue;
+      const c = document.createElement("canvas");
+      c.width = x1 - x0;
+      c.height = y1 - y0;
+      c.getContext("2d").drawImage(img, x0, y0, c.width, c.height, 0, 0, c.width, c.height);
+      out[f.n] = c.toDataURL("image/png");
+    } catch (e) { /* 이미지를 그리지 못했다 */ }
+  }
+  return out;
 }
 
 let autoTitle = ""; // 감지가 글에서 찾은 제목(사용자가 고치지 않았으면 등록할 때 본문에서 그 줄을 뺀다)
@@ -1152,6 +1183,7 @@ async function readFiles(keep) {
     say("");
     return false;
   }
+  FIGS = await cropFigures(r.data.figures);
   $("new-text").value = r.data.text;
   filesRead = true;
   renderFiles();
@@ -1220,7 +1252,7 @@ async function showEdit(pid) {
   const own = p.own_cases || p.examples; // 수정 화면은 숨긴 케이스도 값을 보여 준다
   $("new-float").checked = !!p.float_output;
   $("new-many").checked = !!p.many_answers;
-  EDIT = { id: pid, text: p.text.trim(), cases: caseKey(own), flags: flagKey() };
+  EDIT = { id: pid, text: p.text.trim(), cases: caseKey(own), flags: flagKey(), figures: p.figures || [] };
   fillLangs();
   $("new-mode").value = p.mode || "function";
   $("new-title").value = p.title;
@@ -1273,6 +1305,7 @@ async function registerProblem(sure) {
   const r = await work(editing ? "고친 내용을 저장하는 중…" : "문제를 등록하는 중…", "new", async () => {
     try {
       if (editing ? filesTouched : FILES.length) body.files = await filesBody(); // 수정에서 파일을 건드리지 않았으면 보내지 않는다(원본 그대로)
+      if (FIGS) body.figures = Object.entries(FIGS).map(([n, data]) => ({ n: Number(n), data })); // 다시 읽었을 때만(수정이면 저장된 그림을 바꾼다)
     } catch (e) { return { ok: false, error: { code: "files", message: "올린 파일을 불러오지 못했어요. 빼고 다시 올려 주세요." } }; }
     return editing ? api("/api/problems/edit", { ...body, id: editing.id })
       : api("/api/problems/new", { ...body, language: $("new-lang").value, mode: $("new-mode").value, ...(hold ? { problem: false } : {}), ...(dupText === text ? { again: true } : {}) });
@@ -1375,7 +1408,7 @@ function applyState(data, mode = S.talk) {
     const p = S.problem;
     $("code").value = $("code")._seen = p.code || p.starter || ""; // 아직 쓴 코드가 없으면 그 언어의 시작 코드(함수 틀)
     S.blockCode = data.blocks || {};
-    $("p-text").innerHTML = rich(p.text, true, p.mode === "program") + (p.assets.length ? `<p class="assets"><span class="muted">원본</span>${p.assets.map((a) => `<button type="button" class="btn small" data-asset="${a.n}" title="${esc(a.name)}">원본 ${a.n}</button>`).join("")}</p>` : "");
+    $("p-text").innerHTML = rich(p.text, true, p.mode === "program", (n) => (p.figures.includes(n) ? `/figure/${S.pid}/${n}` : "")) + (p.assets.length ? `<p class="assets"><span class="muted">원본</span>${p.assets.map((a) => `<button type="button" class="btn small" data-asset="${a.n}" title="${esc(a.name)}">원본 ${a.n}</button>`).join("")}</p>` : "");
     document.title = `${p.title} · AlgoBlock`;
     S.solo = { shown: [], seen: p.study.hints_seen, total: p.study.hints_total, blocks: null, sol: null, ask: false, note: null };
     if (p.study.hints_seen) loadHints(true); // 전에 본 힌트와 블록 목차를 다시 보여 준다(새 힌트를 열지 않는다. 처음 보면 힌트 칸을 열 때 목차를 받는다)
