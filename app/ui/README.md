@@ -103,6 +103,7 @@ POST, 문제와 무관한 것 16개
 | `/api/problems/new` | 문제 등록 |
 | `/api/problems/edit` | 등록한 문제 고치기 |
 | `/api/problems/delete` | 등록한 문제와 그 기록 지우기 |
+| `/api/figures/fetch` | 붙여 넣은 웹 글의 그림 주소 하나를 받아 데이터 URL로 준다(저장하지 않는다). http·https의 인터넷 주소만, 10초·8MB·넘겨주기 3번까지, png·jpeg·gif·webp만. 자세한 검사는 `Docs/architecture/security.md` |
 | `/api/problems/read` | 올린 파일에서 글 읽기(저장하지 않는다). 이미지에 그림이 있으면 `figures`([{n, page, box}]: 올린 이미지 가운데 몇째 장의 어느 자리인지, 0~1000 좌표)를 함께 준다 |
 | `/api/problems/cases` | 입출력 예 표나 예제 구역에서 케이스 찾기(모델 0회) |
 | `/api/problems/detect` | 붙여 넣은 글에서 방식·예시·제목·수 범위·줄마다의 구역 찾기(저장하지 않는다). `fast: true`면 규칙만(모델 0회), 아니면 연결돼 있을 때 문제 나누기 모델로 보탠다(1~2회. 공급자 연결은 모양이 깨진 답을 한 번 더 요청한다). `touched`로 보낸 칸은 덮지 않고 `suggest`에 싣는다 |

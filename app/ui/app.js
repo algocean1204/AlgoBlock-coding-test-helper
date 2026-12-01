@@ -948,10 +948,11 @@ function renderPreview(d) {
 }
 
 /* 웹 페이지에서 복사한 글(text/html)을 글로: 메뉴·머리글·바닥글·옆 칸·단추·스크립트·숨긴 것은 빼고, 위첨자는 ^, 아래첨자는 _, TeX가 달린 수식은 $…$로 둔다.
-   DOMParser로 읽기만 하고 화면에 HTML로 넣지 않는다(스크립트가 돌거나 그림을 부르지 않는다). 사이트를 가리지 않는 일반 태그·역할만 본다 */
+   DOMParser로 읽기만 하고 화면에 HTML로 넣지 않는다(스크립트가 돌거나 그림을 부르지 않는다). 사이트를 가리지 않는 일반 태그·역할만 본다.
+   figs({from, srcs})를 주면 본문의 그림(<img>)은 그 자리에 ![그림 n](fig:n) 한 줄로 두고 주소를 srcs에 모은다(n은 from 다음부터). 아이콘처럼 작은 그림은 뺀다 */
 const PAGE_JUNK = "nav, aside, form, button, select, input, script, style, noscript, template, iframe, object, embed, svg, canvas, img, picture, video, audio, [hidden], [aria-hidden=true], [role=navigation], [role=banner], [role=contentinfo], [role=complementary], [role=search]";
 const PAGE_BLOCK = /^(ADDRESS|ARTICLE|BLOCKQUOTE|CAPTION|DD|DETAILS|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|H[1-6]|HEADER|HR|LI|MAIN|OL|P|PRE|SECTION|SUMMARY|TABLE|TBODY|TFOOT|THEAD|TR|UL)$/;
-function pageText(html) {
+function pageText(html, figs) {
   const doc = new DOMParser().parseFromString(html, "text/html");
   for (const el of doc.querySelectorAll('annotation[encoding="application/x-tex"]')) (el.closest("math") || el).replaceWith(`$${el.textContent.trim()}$`);
   for (const el of doc.querySelectorAll('script[type^="math/tex"]')) el.replaceWith(/mode=display/.test(el.type) ? `$$${el.textContent.trim()}$$` : `$${el.textContent.trim()}$`);
@@ -960,6 +961,17 @@ function pageText(html) {
     el.replaceWith(el.localName === "msup" ? `${a}^${b}` : el.localName === "msub" ? `${a}_${b}` : `${a}_${b}^${c}`);
   }
   for (const el of doc.querySelectorAll("header, footer")) if (!el.parentElement.closest("article, main, section")) el.remove(); // 쪽 전체의 머리글·바닥글만(글 안의 머리글은 문제 제목일 수 있다)
+  if (figs) { // 메뉴·옆 칸 안의 그림은 아래에서 함께 빠진다
+    doc.querySelectorAll(PAGE_JUNK.replace("img, picture, ", "")).forEach((el) => el.remove());
+    for (const img of doc.querySelectorAll("img")) {
+      const src = img.getAttribute("src") || "", small = ["width", "height"].some((k) => Number(img.getAttribute(k)) > 0 && Number(img.getAttribute(k)) < 24);
+      if (small || !/^(https?:|data:image\/(png|jpeg|gif|webp);base64,)/i.test(src)) continue;
+      figs.srcs.push(src);
+      const line = doc.createElement("p");
+      line.textContent = `![그림 ${figs.from + figs.srcs.length}](fig:${figs.from + figs.srcs.length})`;
+      (img.closest("picture") || img).replaceWith(line);
+    }
+  }
   doc.querySelectorAll(PAGE_JUNK).forEach((el) => el.remove());
   doc.querySelectorAll("[style]").forEach((el) => { if (el.style.display === "none" || el.style.visibility === "hidden") el.remove(); });
   for (const el of doc.querySelectorAll("sup, sub")) el.replaceWith(`${el.localName === "sup" ? "^" : "_"}${el.textContent.trim()}`);
@@ -994,7 +1006,8 @@ document.addEventListener("paste", (e) => {
   const html = e.clipboardData.getData("text/html"), plain = e.clipboardData.getData("text/plain");
   if (!html) return;
   let text = "";
-  try { text = pageText(html); } catch (err) { return; }
+  const figs = { from: lastFig(), srcs: [] };
+  try { text = pageText(html, figs); } catch (err) { return; }
   if (!text.trim() || text.trim().length * 2 < plain.trim().length) return;
   e.preventDefault();
   ta.focus();
@@ -1002,7 +1015,28 @@ document.addEventListener("paste", (e) => {
     ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, "end");
     ta.dispatchEvent(new Event("input", { bubbles: true }));
   }
+  if (figs.srcs.length) pastedFigures(figs);
 });
+
+/** 지금 글과 그림에서 가장 큰 그림 번호(새 그림은 그다음부터). */
+const lastFig = () => Math.max(0, ...Object.keys(FIGS || {}).map(Number), ...figNumbers($("new-text").value), ...(EDIT ? EDIT.figures : []));
+/** 붙여 넣은 웹 글의 그림을 받아 둔다. 웹 주소는 서버가 받고(이 화면은 다른 사이트를 부르지 않는다), 데이터 URL은 그대로 그린다. 받지 못한 그림은 자리 표시로 남는다.
+    수정 화면에서 처음 그림을 더하면 저장된 그림도 함께 담아 둔다(저장할 때 그림을 통째로 바꾸므로) */
+async function pastedFigures({ from, srcs }) {
+  await keepFigs($("new-text").value); // 새 그림 번호(from 다음)는 저장된 그림 번호보다 크다
+  say(`그림 ${srcs.length}개를 받는 중…`);
+  let missed = 0;
+  for (const [i, src] of srcs.entries()) {
+    const got = /^data:/i.test(src) ? { ok: true, data: { data: src } } : await api("/api/figures/fetch", { url: src });
+    const png = got.ok && (await asPng(got.data.data));
+    if (png) FIGS[from + i + 1] = png; else missed += 1;
+  }
+  renderDetect();
+  const note = missed ? `그림 ${srcs.length - missed}개를 넣었어요. ${missed}개는 받지 못해 [그림 n] 자리만 남겼어요. 원본에서 캡처해 올려 주세요.` : `그림 ${srcs.length}개를 넣었어요.`;
+  $("read-note").textContent = note;
+  $("read-note").hidden = false;
+  say(note);
+}
 
 /** 등록 화면의 케이스 칸을 처음으로(케이스 한 줄, 카드 보기, 알림 숨김). */
 function resetCases() {
@@ -1210,7 +1244,7 @@ async function readFiles(keep) {
     say("");
     return false;
   }
-  await keepFigs(readBase); // 읽기 전 글에 있던 그림(수정 화면의 저장된 그림)은 남긴다. 새 그림은 엔진이 그다음 번호로 매긴다
+  await keepFigs(readBase); // 읽기 전 글에 있던 그림(붙여 넣은 웹 그림, 수정 화면의 저장된 그림)은 남긴다. 새 그림은 그다음 번호다
   Object.assign(FIGS, await cropFigures(r.data.figures));
   $("new-text").value = r.data.text;
   filesRead = true;

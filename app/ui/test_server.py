@@ -3340,6 +3340,58 @@ def figure_store() -> None:
     assert detect("## 문제 설명\n![그림 1](fig:1)\n격자", fast=True)["title"] == "격자"  # 그림 줄은 제목이 아니다
 
 
+def figure_fetch() -> None:
+    """붙여 넣은 웹 글의 그림 받기: http·https의 인터넷 주소만(넘겨주기도 다시 본다), 그림 형식만, 8MB·시간·넘겨주기 수 상한. 쿠키를 보내지 않는다."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as Serve
+
+    for url, words in (("ftp://example.com/a.png", "http·https"), ("file:///etc/passwd", "http·https"), ("javascript:alert(1)", "http·https"), (3, "모양"),
+                       ("http://user:pw@example.com/a.png", "http·https"), ("http://127.0.0.1/a.png", "내부망"), ("http://localhost/a.png", "내부망"),
+                       ("http://10.1.2.3/a.png", "내부망"), ("http://192.168.0.1/a.png", "내부망"), ("http://169.254.169.254/latest", "내부망"),
+                       ("http://[::1]/a.png", "내부망"), ("http://[::ffff:127.0.0.1]/a.png", "내부망"), ("http://0.0.0.0/a.png", "내부망"),
+                       ("http://203.0.113.9/a.png", "내부망"), ("http://" + "a" * 5000, "모양")):
+        assert words in refuses("/api/figures/fetch", url=url), url
+    png, seen = b"\x89PNG\r\n\x1a\n" + b"0" * 30, []
+
+    class Site(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append(dict(self.headers))
+            if self.path.startswith("/slow"):
+                time.sleep(1.5)
+            go = {"/hop": "/a.png", "/out": "http://10.0.0.1/a.png", "/loop": "/loop"}.get(self.path)
+            body = {"/a.png": png, "/a.gif": b"GIF89a" + b"0" * 10, "/page": b"<html>", "/svg": b"<svg onload=alert(1)>",
+                    "/big": b"\x89PNG\r\n\x1a\n" + b"0" * server.MAX_FILE, "/slow": png}.get(self.path)
+            self.send_response(302 if go else 200 if body is not None else 404)
+            if go:
+                self.send_header("Location", go)
+            self.send_header("Content-Length", str(len(body or b"")))
+            self.end_headers()
+            self.wfile.write(body or b"")
+
+    site = Serve(("127.0.0.1", 0), Site)
+    site.handle_error = lambda *args: None  # 8MB를 넘는 응답은 받는 쪽이 먼저 끊는다
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    at = f"http://127.0.0.1:{site.server_port}"
+    with patch.object(server, "public_ip", lambda ip: ip == "127.0.0.1"), patch.object(server, "FETCH_SECONDS", 1):
+        assert call("/api/figures/fetch", url=f"{at}/a.png")[1] == {"data": "data:image/png;base64," + b64(png)}
+        assert call("/api/figures/fetch", url=f"{at}/hop")[1]["data"].startswith("data:image/png;base64,")  # 넘겨주기를 따라간다
+        assert call("/api/figures/fetch", url=f"{at}/a.gif")[1]["data"].startswith("data:image/gif;base64,")
+        assert "Cookie" not in seen[0] and "Referer" not in seen[0] and seen[0]["User-Agent"].startswith("AlgoBlock/") and seen[0]["Accept"] == "image/*", seen[0]
+        for path, status, words in (("/out", 400, "내부망"), ("/loop", 502, "너무 여러 번"), ("/page", 400, "그림 파일이 아니에요"), ("/svg", 400, "그림 파일이 아니에요"),
+                                    ("/big", 400, "8MB"), ("/none", 502, "응답 404"), ("/slow", 502, "받지 못했어요")):
+            try:
+                call("/api/figures/fetch", url=at + path)
+                raise AssertionError(f"{path}: 거절해야 한다")
+            except server.Refuse as exc:
+                assert exc.status == status and words in str(exc), (path, exc.status, str(exc))
+    site.shutdown()
+    site.server_close()
+    assert server.public_ip("8.8.8.8") and server.public_ip("2001:4860:4860::8888") and not server.public_ip("100.64.0.1") and not server.public_ip("fe80::1%en0")
+
+
 def color_tokens() -> None:
     """화면 색: 라이트는 :root, 다크는 :root[data-scheme="dark"] 한 벌. 부품 규칙에는 색 값을 박지 않는다."""
     import re
@@ -5484,6 +5536,7 @@ def main() -> None:
     newest_models()
     read_check()
     figure_store()
+    figure_fetch()
     cross_cases()
     way_saved()
     read_write_apart()

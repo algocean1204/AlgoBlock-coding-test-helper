@@ -41,7 +41,7 @@ def mark_page(index: int, text: str, boxes: list) -> tuple[str, list[dict]]:
 
 def number(body: str, page_figures: list[dict]) -> tuple[str, list[dict]]:
     """이은 글의 [[FIGURE 장.k]]를 나온 차례대로 ![그림 N](fig:N)로 바꾼다. (바꾼 글, [{n, page, box}]). 모르는 표시는 지운다.
-    입력 글에 이미 그림 줄이 있으면(수정 화면에서 다시 읽기 등) 그 가장 큰 번호 다음부터 매긴다."""
+    입력 글에 이미 그림 줄(붙여 넣은 웹 글의 그림 등)이 있으면 그 가장 큰 번호 다음부터 매긴다."""
     known = {(f["page"], f["k"]): f["box"] for f in page_figures}
     start, figures = max(map(int, FIG_LINE.findall(body)), default=0), []
 

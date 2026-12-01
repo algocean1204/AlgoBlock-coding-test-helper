@@ -11,12 +11,16 @@ import ast
 import atexit
 import base64
 import hashlib
+import http.client
+import ipaddress
 import json
 import os
 import re
 import shutil
 import signal
+import socket
 import sqlite3
+import ssl
 import sys
 import threading
 import time
@@ -29,6 +33,7 @@ from functools import lru_cache, partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urljoin, urlsplit
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]  # 저장소 루트(.env). app/ 아래에 ui·tutor·llm·judge·packaging이 있다
@@ -1376,6 +1381,81 @@ def figures_of(body: dict) -> dict[int, bytes] | None:
             raise Refuse(f"그림 {raw['n']}: 8MB까지의 PNG만 받아요.")
         out[raw["n"]] = got
     return out
+
+
+IMAGE_MAGIC = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF87a", "image/gif"), (b"GIF89a", "image/gif"))
+FETCH_SECONDS = 10  # 웹 그림 하나를 받는 데 쓰는 가장 긴 시간(연결·읽기 모두)
+FETCH_HOPS = 3  # 따라가는 넘겨주기(redirect) 수
+
+
+def image_type(data: bytes) -> str | None:
+    """앞 바이트로 본 그림 형식(png·jpeg·gif·webp). 그 밖은 None(SVG·HTML 등은 받지 않는다)."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return next((kind for magic, kind in IMAGE_MAGIC if data.startswith(magic)), None)
+
+
+def public_ip(ip: str) -> bool:
+    """인터넷의 주소인가(이 기기·사설망·링크 로컬·예약·멀티캐스트는 아니다)."""
+    found = ipaddress.ip_address(ip.split("%", 1)[0])
+    if found.version == 6 and found.ipv4_mapped:
+        found = found.ipv4_mapped
+    return found.is_global and not found.is_multicast
+
+
+def fetch_figure(body: dict) -> dict:
+    """붙여 넣은 웹 글의 그림 주소 하나를 받아 데이터 URL로 준다(저장하지 않는다). http·https만, 인터넷 주소만(넘겨주기마다 다시 본다),
+    고른 주소에 바로 붙는다(이름을 다시 풀어 다른 곳으로 가지 않게). 쿠키를 보내지 않는다. 8MB·10초·넘겨주기 3번까지. 그림(png·jpeg·gif·webp)만."""
+    url = body.get("url")
+    if not isinstance(url, str) or len(url) > 4096:
+        raise Refuse("그림 주소 모양이 맞지 않아요.")
+    deadline = time.monotonic() + FETCH_SECONDS
+    for _ in range(FETCH_HOPS + 1):
+        part = urlsplit(url)
+        if part.scheme not in ("http", "https") or not part.hostname or part.username or part.password:
+            raise Refuse("http·https 주소의 그림만 받아요.")
+        try:
+            port = part.port or (443 if part.scheme == "https" else 80)
+            ips = [info[4][0] for info in socket.getaddrinfo(part.hostname, port, type=socket.SOCK_STREAM)]
+        except (OSError, ValueError, UnicodeError):
+            raise Refuse("그림 주소를 찾지 못했어요.", 502, "fetch_failed") from None
+        if not ips or not all(public_ip(ip) for ip in ips):
+            raise Refuse("이 기기나 내부망 주소의 그림은 받지 않아요.")
+        left = max(0.1, deadline - time.monotonic())
+        conn = (http.client.HTTPSConnection if part.scheme == "https" else http.client.HTTPConnection)(part.hostname, port, timeout=left)
+        conn.connect = partial(pinned_connect, conn, ips[0], part.scheme == "https")  # 확인한 주소에 붙는다
+        try:
+            conn.request("GET", (part.path or "/") + (f"?{part.query}" if part.query else ""), headers={"User-Agent": f"AlgoBlock/{updater.VERSION}", "Accept": "image/*"})
+            res = conn.getresponse()
+            if res.status in (301, 302, 303, 307, 308) and res.getheader("Location"):
+                url = urljoin(url, res.getheader("Location"))
+                continue
+            if res.status != 200:
+                raise Refuse(f"그림을 받지 못했어요(응답 {res.status}).", 502, "fetch_failed")
+            if int(res.getheader("Content-Length") or 0) > MAX_FILE:
+                raise Refuse("그림은 8MB까지 받아요.")
+            data = b""
+            while len(data) <= MAX_FILE and (chunk := res.read(65536)):
+                if time.monotonic() > deadline:
+                    raise TimeoutError
+                data += chunk
+        except (OSError, http.client.HTTPException, ssl.SSLError):
+            raise Refuse("그림을 받지 못했어요.", 502, "fetch_failed") from None
+        finally:
+            conn.close()
+        if len(data) > MAX_FILE:
+            raise Refuse("그림은 8MB까지 받아요.")
+        kind = image_type(data)
+        if kind is None:
+            raise Refuse("그림 파일이 아니에요(png·jpg·gif·webp만 받아요).")
+        return {"data": f"data:{kind};base64," + base64.b64encode(data).decode("ascii")}
+    raise Refuse("그림 주소가 너무 여러 번 넘겨져요.", 502, "fetch_failed")
+
+
+def pinned_connect(conn: http.client.HTTPConnection, ip: str, tls: bool) -> None:
+    """이름 대신 확인한 주소로 연결한다(https는 원래 이름으로 인증서를 본다)."""
+    sock = socket.create_connection((ip, conn.port), conn.timeout)
+    conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=conn.host) if tls else sock
 
 
 def save_figures(pid: str, figures: dict[int, bytes]) -> None:
@@ -2819,6 +2899,8 @@ def handle(path: str, body: dict) -> tuple[int, dict]:
         return 200, delete(body)
     if path == "/api/problems/read":  # 올린 파일에서 글 읽기(등록 전에 사용자가 확인하고 고친다)
         return 200, read_files(body)
+    if path == "/api/figures/fetch":  # 붙여 넣은 웹 글의 그림 하나 받기(저장하지 않는다)
+        return 200, fetch_figure(body)
     if path == "/api/problems/cases":  # 문제 글의 입출력 예 표(함수 방식)나 예제 입력·출력 구역(mode: program)에서 케이스 찾기(모델 0회)
         if not isinstance(body.get("text"), str):
             raise Refuse("문제 글은 글이어야 해요.", field="text")
