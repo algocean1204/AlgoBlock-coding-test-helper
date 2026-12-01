@@ -8,7 +8,7 @@ import base64
 import os
 
 from app.llm.errors import LlmFailed, LlmNotConfigured
-from app.llm.parts import cache_split
+from app.llm.parts import cache_split, media_type
 from app.llm.wire import post_json
 
 URL = "https://api.anthropic.com/v1/messages"
@@ -79,7 +79,7 @@ def _split(messages: list[dict], images, cache_at=None) -> tuple[str, list[dict]
                     "type": "image",
                     "source": {
                         "type": "base64",
-                        "media_type": "image/png",
+                        "media_type": media_type(image),
                         "data": image if isinstance(image, str) else base64.b64encode(image).decode("ascii"),
                     },
                 }

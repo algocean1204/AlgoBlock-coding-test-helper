@@ -5,6 +5,7 @@ from . import ocr as ocr_tool
 from .files import split_files as split
 from .state import IngestError, IngestState
 from .text import drop_overlap
+from .tables import vote_tables
 from .text import join_text as join
 from .transcribe import transcribe_page
 
@@ -41,7 +42,8 @@ def transcribe(state: IngestState) -> dict:
             return {"model_failed": "not_configured"}
         except IngestError:  # 시간 초과, 호출 실패, 빈 글
             continue
-        return {"model_failed": "", "parts": [*state.parts, text], "index": state.index + 1}
+        text, doubts = vote_tables(state.index + 1, state.pages[state.index], text)  # 표가 있는 장은 표만 두 번 더 읽어 다수결
+        return {"model_failed": "", "parts": [*state.parts, text], "index": state.index + 1, "table_doubts": [*state.table_doubts, *doubts]}
     return {"model_failed": "failed"}
 
 

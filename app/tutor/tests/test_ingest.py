@@ -192,3 +192,76 @@ class OutlineTest(unittest.TestCase):
         from ..ingest.outline import normalize
 
         self.assertEqual(normalize("１ ≤ N ≤ 10⁵\r\na b​\rc　d −3"), "1 ≤ N ≤ 10⁵\na b\nc d -3")
+
+
+TABLE_PAGE = "## 입출력 예\n\n| board | result |\n| --- | --- |\n| [[4, 4, 4, 0, 2, 2, 0, 0]] | 3 |\n| [[1, 1]] | 1 |"
+
+
+def table_reply(*rows):
+    return {"tables": [{"rows": [{"cells": list(row)} for row in rows]}]}
+
+
+class TableVoteTest(unittest.TestCase):
+    """표가 있는 장은 표만 두 번 더 읽어(ingest.tables) 처음 읽은 표와 칸마다 다수결로 정한다."""
+
+    def test_parse_tables_skips_separator_and_lone_header(self):
+        from ..ingest.tables import md_tables
+
+        found = md_tables("글\n| a | b |\n|:---|---:|\n| 1 | 2 |\n\n| 머리만 |\n\n|x|y|\n|---|---|\n|3|4|")
+        self.assertEqual([(start, end, rows) for start, end, rows in found], [(1, 4, [["a", "b"], ["1", "2"]]), (7, 10, [["x", "y"], ["3", "4"]])])
+
+    def test_majority_fixes_a_misread_cell_and_keeps_the_first_form(self):
+        from ..ingest.tables import vote
+
+        base = [["board", "result"], ["[4, 4, 4, 0, 0, 2, 2, 0]", "3"]]
+        right = [["board", "result"], ["[4,4,4,0,2,2,0,0]", "3"]]
+        self.assertEqual(vote(base, [right, right]), ([["board", "result"], ["[4,4,4,0,2,2,0,0]", "3"]], []))
+        self.assertEqual(vote(right, [base, right])[0][1][0], "[4,4,4,0,2,2,0,0]")  # 띄어쓰기만 다른 값은 같은 값이다(이긴 값은 처음 읽은 꼴)
+
+    def test_three_different_values_are_doubts(self):
+        from ..ingest.tables import vote
+
+        rows, doubts = vote([["a"], ["1"]], [[["a"], ["2"]], [["a"], ["3"]]])
+        self.assertEqual((rows, doubts), ([["a"], ["1"]], [(1, 0, ["1", "2", "3"])]))
+
+    def test_shape_mismatch_uses_the_agreeing_reads(self):
+        from ..ingest.tables import vote
+
+        half = [["a", "b", "result"], ["5", "10"]]  # 처음 읽기는 한 줄의 칸을 빠뜨렸다
+        full = [["a", "b", "result"], ["5", "5", "10"]]
+        self.assertEqual(vote(half, [full, full]), (full, []))
+        self.assertEqual(vote(half, [full])[0], half)  # 모양이 같은 것이 둘이 안 되면 처음 표를 그대로
+        self.assertEqual(vote(half, [full])[1], [(-1, -1, ["표 모양이 읽을 때마다 달라요"])])
+        self.assertEqual(vote(half, []), (half, []))  # 다시 읽기를 못 했으면 알릴 것도 없다
+
+    def test_page_with_table_is_reread_and_fixed(self):
+        read = {"readable": True, "text": TABLE_PAGE.replace("[[4, 4, 4, 0, 2, 2, 0, 0]]", "[[4, 4, 4, 0, 0, 2, 2, 0]]")}
+        good = table_reply(("board", "result"), ("[[4, 4, 4, 0, 2, 2, 0, 0]]", "3"), ("[[1, 1]]", "1"))
+        body, fake = run(None, [("a.png", b"1")], {"ingest.transcribe": [read], "ingest.tables": [good, good]})
+        self.assertIn("| [[4, 4, 4, 0, 2, 2, 0, 0]] | 3 |", body)
+        self.assertEqual([c["task"] for c in fake.calls], ["ingest.transcribe", "ingest.tables", "ingest.tables"])
+        self.assertIn("원소 개수", fakes.prompt(fake, "ingest.tables"))
+        self.assertEqual(fake.calls[1]["images"], [b"1"])  # 그 장 이미지 하나만
+
+    def test_page_without_table_is_not_reread(self):
+        body, fake = run(None, [("a.png", b"1")], {"ingest.transcribe": [{"readable": True, "text": "## 입력\n두 수"}]})
+        self.assertEqual((body, [c["task"] for c in fake.calls]), ("## 입력\n두 수", ["ingest.transcribe"]))
+
+    def test_failed_rereads_keep_the_first_table(self):
+        body, fake = run(None, [("a.png", b"1")], {"ingest.transcribe": [{"readable": True, "text": TABLE_PAGE}], "ingest.tables": [LlmTimeout("늦음")] * 2})
+        self.assertEqual(body, TABLE_PAGE)
+
+    def test_doubts_carry_the_page_and_reread_replaces_them(self):
+        from ..ingest.graph import read_pages, reread
+
+        other = lambda cell: table_reply(("board", "result"), (cell, "3"), ("[[1, 1]]", "1"))  # noqa: E731
+        scripts = {"ingest.transcribe": [{"readable": True, "text": "첫 장"}, {"readable": True, "text": TABLE_PAGE}, {"readable": True, "text": TABLE_PAGE}],
+                   "ingest.tables": [other("[[9]]"), other("[[8]]"), table_reply(("board", "result"), ("[[4, 4, 4, 0, 2, 2, 0, 0]]", "3"), ("[[1, 1]]", "1"))] * 1 + [table_reply(("board", "result"), ("[[4, 4, 4, 0, 2, 2, 0, 0]]", "3"), ("[[1, 1]]", "1"))]}
+        with use_llm(FakeLlm(scripts)), patch.object(ocr_tool, "run_ocr", side_effect=[]):
+            done = read_pages(None, [("a.png", b"1"), ("b.png", b"2")])
+            [doubt] = done["table_doubts"]  # 두 번은 함께 불러 어느 쪽이 [[9]]인지는 정해지지 않는다
+            self.assertEqual((doubt["where"], doubt["page"]), ("2번째 장 표", 1))
+            self.assertTrue(doubt["note"].startswith("1번째 줄 1번째 칸을 읽을 때마다 다르게 읽었어요: [[4, 4, 4, 0, 2, 2, 0, 0]] / "), doubt)
+            self.assertEqual(set(doubt["note"].split(": ", 1)[1].split(" / ")), {"[[4, 4, 4, 0, 2, 2, 0, 0]]", "[[9]]", "[[8]]"})
+            reread(done, 1)
+        self.assertEqual(done["table_doubts"], [])  # 다시 읽은 장은 새 결과로 바꾼다
