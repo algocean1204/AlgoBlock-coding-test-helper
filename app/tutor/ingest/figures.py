@@ -12,9 +12,18 @@ FIG_LINE = re.compile(r"!\[[^\]\n]*\]\(fig:(\d+)\)")  # 문제 글 속 그림 �
 
 def mark_page(index: int, text: str, boxes: list) -> tuple[str, list[dict]]:
     """[[FIGURE]] 줄을 차례로 [[FIGURE index.k]]로 바꾼다. 자리가 없는(None이거나 모자란) 줄은 지우고, 줄이 모자란 자리는 장 끝에 붙인다.
-    (바꾼 글, [{page, k, box}])."""
-    lines, kept, k = [], [], 0
+    다른 글과 한 줄에 적힌 표시는 제 줄로 떼어 본다(차례가 밀리지 않게). (바꾼 글, [{page, k, box}])."""
+    split = []
     for line in text.split("\n"):
+        if MARK not in line or line.strip() == MARK:
+            split.append(line)
+            continue
+        pieces = [piece.strip() for piece in line.split(MARK)]
+        for at, piece in enumerate(pieces):
+            split += [piece] if piece else []
+            split += [MARK] if at < len(pieces) - 1 else []
+    lines, kept, k = [], [], 0
+    for line in split:
         if line.strip() != MARK:
             lines.append(line)
             continue
@@ -31,15 +40,16 @@ def mark_page(index: int, text: str, boxes: list) -> tuple[str, list[dict]]:
 
 
 def number(body: str, page_figures: list[dict]) -> tuple[str, list[dict]]:
-    """이은 글의 [[FIGURE 장.k]]를 나온 차례대로 ![그림 N](fig:N)로 바꾼다. (바꾼 글, [{n, page, box}]). 모르는 표시는 지운다."""
+    """이은 글의 [[FIGURE 장.k]]를 나온 차례대로 ![그림 N](fig:N)로 바꾼다. (바꾼 글, [{n, page, box}]). 모르는 표시는 지운다.
+    입력 글에 이미 그림 줄이 있으면(수정 화면에서 다시 읽기 등) 그 가장 큰 번호 다음부터 매긴다."""
     known = {(f["page"], f["k"]): f["box"] for f in page_figures}
-    figures = []
+    start, figures = max(map(int, FIG_LINE.findall(body)), default=0), []
 
     def swap(found: re.Match) -> str:
         key = (int(found[1]), int(found[2]))
         if key not in known:
             return ""
-        figures.append({"n": len(figures) + 1, "page": key[0], "box": known.pop(key)})
-        return f"![그림 {len(figures)}](fig:{len(figures)})"
+        figures.append({"n": start + len(figures) + 1, "page": key[0], "box": known.pop(key)})
+        return f"![그림 {figures[-1]['n']}](fig:{figures[-1]['n']})"
 
     return PAGE_MARK.sub(swap, body), figures

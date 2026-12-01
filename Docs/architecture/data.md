@@ -35,6 +35,7 @@ AlgoBlock의 기록과 설정은 데이터 폴더 하나에 있다. 이 문서�
 | `auth/` | ChatGPT 로그인: 기기 아이디 `chatgpt-host.json`, 계정과 토큰 `chatgpt.json`(0600) |
 | `usage.jsonl` | 모델 호출마다 한 줄. 토큰 수만 적는다 |
 | `assets/<문제 id>/` | 등록할 때 올린 원본(`NN.<확장자>`)과 원래 이름을 적은 `index.json` |
+| `figures/<문제 id>/<n>.png` | 문제 글의 그림(`![그림 n](fig:n)`). 화면이 원본 이미지에서 잘라 등록·수정 때 보낸 PNG. 원본을 바꿔도 남게 `assets`와 따로 둔다 |
 | `large/<문제 id>/<번호>.json` | 효율성 케이스의 큰 입력과 기대 결과 |
 | `vectors/` | 비슷한 문제 찾기 색인(로컬 Qdrant)과 임베딩 이름표 `embedder.txt` |
 | `models/` | 임베딩 모델 폴더 |

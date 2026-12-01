@@ -1125,6 +1125,36 @@ async function filesBody() { // 보관된 원본은 서버에서 다시 받아 �
   }));
 }
 
+const FIG_MAX = 7.5 * 1024 * 1024; // 그림 하나(디코드 뒤)의 상한. 서버는 8MB를 넘는 그림이 있으면 등록을 거절한다
+const pngBytes = (url) => Math.floor(((url.length - url.indexOf(",") - 1) * 3) / 4);
+/** 캔버스를 PNG로. 상한을 넘으면 줄여 다시 그린다(사진처럼 큰 그림). 그래도 넘으면 null */
+function canvasPng(source, sx, sy, sw, sh) {
+  for (let scale = 1; scale >= 0.1; scale *= 0.7) {
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(sw * scale));
+    c.height = Math.max(1, Math.round(sh * scale));
+    c.getContext("2d").drawImage(source, sx, sy, sw, sh, 0, 0, c.width, c.height);
+    const url = c.toDataURL("image/png");
+    if (pngBytes(url) <= FIG_MAX) return url;
+  }
+  return null;
+}
+const figNumbers = (text) => [...new Set([...String(text).matchAll(/\]\(fig:(\d+)\)/g)].map((m) => Number(m[1])))];
+/** 그림(데이터 URL이나 이 앱의 주소)을 PNG 데이터 URL로. 그리지 못하면 null */
+async function asPng(url) {
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return canvasPng(img, 0, 0, img.naturalWidth, img.naturalHeight);
+  } catch (e) { return null; }
+}
+/** 그림을 더하기 전에: 아직 그림을 담지 않았으면(FIGS가 null) 빈 것으로 시작하고, 수정 화면이면 글(text)에 있는 저장된 그림을 받아 둔다(저장할 때 그림을 통째로 바꾸므로). */
+async function keepFigs(text) {
+  if (FIGS) return;
+  FIGS = {};
+  if (EDIT) for (const n of figNumbers(text).filter((n) => EDIT.figures.includes(n))) { const png = await asPng(`/figure/${EDIT.id}/${n}`); if (png) FIGS[n] = png; }
+}
 /** 읽어 온 글의 그림: 올린 이미지 가운데 page번째에서 자리(0~1000)를 테두리가 잘리지 않게 조금 넉넉히 잘라 PNG로. {n: 데이터 URL}. 못 자른 그림은 자리 표시로 남는다 */
 async function cropFigures(list) {
   const pages = FILES.filter((x) => x.image), out = {}, PAD = 8; // 가로·세로의 0.8%
@@ -1136,11 +1166,8 @@ async function cropFigures(list) {
       await img.decode();
       const [x0, y0, x1, y1] = f.box.map((v, i) => Math.round((Math.min(1000, Math.max(0, v + (i < 2 ? -PAD : PAD))) / 1000) * (i % 2 ? img.naturalHeight : img.naturalWidth)));
       if (x1 - x0 < 2 || y1 - y0 < 2) continue;
-      const c = document.createElement("canvas");
-      c.width = x1 - x0;
-      c.height = y1 - y0;
-      c.getContext("2d").drawImage(img, x0, y0, c.width, c.height, 0, 0, c.width, c.height);
-      out[f.n] = c.toDataURL("image/png");
+      const png = canvasPng(img, x0, y0, x1 - x0, y1 - y0);
+      if (png) out[f.n] = png;
     } catch (e) { /* 이미지를 그리지 못했다 */ }
   }
   return out;
@@ -1183,7 +1210,8 @@ async function readFiles(keep) {
     say("");
     return false;
   }
-  FIGS = await cropFigures(r.data.figures);
+  await keepFigs(readBase); // 읽기 전 글에 있던 그림(수정 화면의 저장된 그림)은 남긴다. 새 그림은 엔진이 그다음 번호로 매긴다
+  Object.assign(FIGS, await cropFigures(r.data.figures));
   $("new-text").value = r.data.text;
   filesRead = true;
   renderFiles();
@@ -1305,7 +1333,7 @@ async function registerProblem(sure) {
   const r = await work(editing ? "고친 내용을 저장하는 중…" : "문제를 등록하는 중…", "new", async () => {
     try {
       if (editing ? filesTouched : FILES.length) body.files = await filesBody(); // 수정에서 파일을 건드리지 않았으면 보내지 않는다(원본 그대로)
-      if (FIGS) body.figures = Object.entries(FIGS).map(([n, data]) => ({ n: Number(n), data })); // 다시 읽었을 때만(수정이면 저장된 그림을 바꾼다)
+      if (FIGS) body.figures = Object.entries(FIGS).filter(([n]) => figNumbers(text).includes(Number(n))).map(([n, data]) => ({ n: Number(n), data })); // 다시 읽었을 때만(수정이면 저장된 그림을 바꾼다). 글에서 지운 그림은 보내지 않는다
     } catch (e) { return { ok: false, error: { code: "files", message: "올린 파일을 불러오지 못했어요. 빼고 다시 올려 주세요." } }; }
     return editing ? api("/api/problems/edit", { ...body, id: editing.id })
       : api("/api/problems/new", { ...body, language: $("new-lang").value, mode: $("new-mode").value, ...(hold ? { problem: false } : {}), ...(dupText === text ? { again: true } : {}) });

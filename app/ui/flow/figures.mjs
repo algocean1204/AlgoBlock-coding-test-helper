@@ -86,6 +86,34 @@ for (const viewport of VIEWPORTS) {
     must(box && pane && box.width <= pane.width + 1, `그림이 문제 칸을 넘친다 ${JSON.stringify([box, pane])}`)
   })
 
+  await need('잘라 낸 그림이 너무 크면(사진) 줄여서 보내 등록이 막히지 않는다', async () => {
+    await page.goto(`${base}/#/new`)
+    await page.locator('#new-text').waitFor({ state: 'visible', timeout: 5000 })
+    await page.unroute('**/api/problems/read')
+    await page.route('**/api/problems/read', (route) => route.fulfill({ status: 200, contentType: 'application/json',
+      body: JSON.stringify({ text: textOf(`${tag} 사진`).replace('칠한 칸 세기', '사진 칸 세기'), ocr: false, doubts: [], figures: [{ n: 1, page: 0, box: [0, 0, 1000, 1000] }] }) }))
+    const jpeg = await page.evaluate(() => { // 사진 결(점마다 다른 색): JPEG는 작아도 PNG로 자르면 8MB를 넘는다
+      const c = document.createElement('canvas'); c.width = 2400; c.height = 1800
+      const g = c.getContext('2d'), pixels = g.createImageData(2400, 1800)
+      let seed = 7
+      for (let i = 0; i < pixels.data.length; i += 4) { seed = (seed * 1103515245 + 12345) & 0x7fffffff; pixels.data[i] = seed & 255; pixels.data[i + 1] = (seed >> 8) & 255; pixels.data[i + 2] = (seed >> 16) & 255; pixels.data[i + 3] = 255 }
+      g.putImageData(pixels, 0, 0)
+      return c.toDataURL('image/jpeg', 0.5).split(',')[1]
+    })
+    const size = Buffer.from(jpeg, 'base64').length
+    must(size < 8 * 1024 * 1024, `시험용 사진이 올릴 수 있는 크기를 넘는다: ${size}`)
+    await page.locator('#new-files').setInputFiles({ name: 'photo.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(jpeg, 'base64') })
+    await page.locator('#read-files').click()
+    await page.locator('#preview figure.fig img').waitFor({ state: 'visible', timeout: 20000 })
+    await page.waitForFunction(() => document.getElementById('new-title').value.trim() === '사진 칸 세기', null, { timeout: 8000 })
+    const sent = page.waitForRequest((r) => r.url().endsWith('/api/problems/new'), { timeout: 20000 })
+    await page.locator('#new-submit').click()
+    const body = JSON.parse((await sent).postData())
+    const bytes = Buffer.from(body.figures[0].data.split(',')[1], 'base64').length
+    must(bytes <= 7.5 * 1024 * 1024 && bytes > 100000, `보낸 그림 크기가 상한을 넘거나 비었다: ${bytes}`)
+    await page.waitForURL(/#\/p\/u/, { timeout: 15000 })
+  })
+
   if (problems.length) {
     failed++
     await page.screenshot({ path: join(shots, `figures-${tag}.png`), fullPage: false }).catch(() => {})

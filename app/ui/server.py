@@ -1371,9 +1371,9 @@ def figures_of(body: dict) -> dict[int, bytes] | None:
         try:
             got = base64.b64decode(data, validate=True)
         except ValueError:
-            raise Refuse(f"그림 {raw['n']}을 읽지 못했어요.") from None
+            raise Refuse(f"그림 {raw['n']}: 그림 파일을 읽지 못했어요.") from None
         if not got.startswith(PNG) or len(got) > MAX_FILE:
-            raise Refuse(f"그림 {raw['n']}은 8MB까지의 PNG여야 해요.")
+            raise Refuse(f"그림 {raw['n']}: 8MB까지의 PNG만 받아요.")
         out[raw["n"]] = got
     return out
 
@@ -1479,7 +1479,7 @@ def title_at(lines: list[str]) -> int | None:
     """제목 줄(0부터): 구역 머리를 건너뛴 첫 줄이 마크다운 제목(#)이거나 40자 이하이고 문장이 아니면 그 줄, 아니면 None."""
     for n, line in enumerate(lines):
         text = line.strip()
-        if text and not section_of(text):
+        if text and not section_of(text) and not FIG_LINE.search(text):  # 그림 줄은 제목이 아니다
             return n if re.match(r"#{1,6}\s", text) or (len(text) <= 40 and not re.search(r"[.?]$|(입니다|합니다|주어집니다)$", text)) else None
     return None
 

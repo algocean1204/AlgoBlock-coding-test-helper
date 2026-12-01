@@ -322,12 +322,23 @@ class FigureTest(unittest.TestCase):
         self.assertEqual(text, "가\n[[FIGURE 2.1]]\n나\n다\n\n[[FIGURE 2.3]]")  # 자리가 없는 둘째 줄은 지우고, 줄이 없는 셋째 자리는 장 끝에
         self.assertEqual(kept, [{"page": 2, "k": 1, "box": [1, 2, 30, 40]}, {"page": 2, "k": 3, "box": [5, 5, 50, 50]}])
         self.assertEqual(mark_page(0, "[[FIGURE]]", []), ("", []))  # 자리 없는 표시는 남기지 않는다
+        text, kept = mark_page(1, "앞 글 [[FIGURE]] 뒤 글\n[[FIGURE]]", [[1, 1, 50, 50], [2, 2, 60, 60]])  # 다른 글과 한 줄에 적힌 표시는 제 줄로
+        self.assertEqual((text, [f["k"] for f in kept]), ("앞 글\n[[FIGURE 1.1]]\n뒤 글\n[[FIGURE 1.2]]", [1, 2]))
+
+    def test_figure_box_reads_loose_shapes(self):
+        from ..ingest.transcribe import figure_box
+
+        self.assertEqual([figure_box(box) for box in ({"x0": 10.6, "y0": "20", "x1": 500, "y1": 1200.0}, [0, 0, 300, 300], (5, 5, 9, 9), {"x0": 1},
+                                                      ["a", 0, 1, 2], [1, 2, 3], None, "10,10,90,90")],
+                         [[11, 20, 500, 1000], [0, 0, 300, 300], None, None, None, None, None, None])
 
     def test_number_renumbers_in_body_order_and_drops_unknown_marks(self):
         from ..ingest.figures import number
 
         body, figures = number("[[FIGURE 1.1]]\n글\n[[FIGURE 0.2]]\n[[FIGURE 3.1]]", [{"page": 0, "k": 2, "box": [0, 0, 9, 9]}, {"page": 1, "k": 1, "box": [1, 1, 8, 8]}])
         self.assertEqual(body, "![그림 1](fig:1)\n글\n![그림 2](fig:2)\n")
+        again, more = number("![그림 3](fig:3)\n저장된 글\n[[FIGURE 0.1]]", [{"page": 0, "k": 1, "box": [0, 0, 9, 9]}])  # 이미 있는 그림 줄 다음 번호부터
+        self.assertEqual((again, [f["n"] for f in more]), ("![그림 3](fig:3)\n저장된 글\n![그림 4](fig:4)", [4]))
         self.assertEqual(figures, [{"n": 1, "page": 1, "box": [1, 1, 8, 8]}, {"n": 2, "page": 0, "box": [0, 0, 9, 9]}])
 
     def test_transcribe_clamps_boxes_and_tiny_boxes_keep_their_place(self):

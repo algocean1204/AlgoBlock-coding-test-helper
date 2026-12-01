@@ -3300,7 +3300,7 @@ def figure_store() -> None:
     assert "\n![그림 1](fig:1)\n" in got["text"] and got["figures"] == [{"n": 1, "page": 0, "box": [10, 20, 500, 600]}], got
 
     png = b"\x89PNG\r\n\x1a\nfigure"
-    for figures, words in (([{"n": 1, "data": b64(b"GIF89a")}], "PNG여야"), ([{"n": 0, "data": b64(png)}], "모양"), ([{"n": "1", "data": b64(png)}], "모양"),
+    for figures, words in (([{"n": 1, "data": b64(b"GIF89a")}], "PNG만 받아요"), ([{"n": 0, "data": b64(png)}], "모양"), ([{"n": "1", "data": b64(png)}], "모양"),
                            ([{"n": 1, "data": "%%%"}], "읽지 못했어요"), ([{"n": 1, "data": b64(png)}] * (server.MAX_FIGURES + 1), "모양"), ({"n": 1}, "모양")):
         assert words in refuses("/api/problems/new", **GOOD, figures=figures), words
     pid = call("/api/problems/new", **GOOD, figures=[{"n": 1, "data": "data:image/png;base64," + b64(png)}, {"n": 2, "data": b64(png + b"2")}])[1]["id"]
@@ -3337,6 +3337,7 @@ def figure_store() -> None:
                       "", "제한사항", "- a, b는 1 이상 100 이하입니다.", "", "| a | b | result |", "|---|---|---|", "| 1 | 2 | 3 |"])
     out, _ = with_model(text, outline(title=1, noise=[[4, 5]]))
     assert (out["kinds"][3], out["kinds"][4]) == ("", "noise"), out["kinds"]  # 짚은 구간 [4, 5] 가운데 그림 줄(4)만 남는다
+    assert detect("## 문제 설명\n![그림 1](fig:1)\n격자", fast=True)["title"] == "격자"  # 그림 줄은 제목이 아니다
 
 
 def color_tokens() -> None:

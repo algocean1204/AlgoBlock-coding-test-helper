@@ -40,8 +40,15 @@ def transcribe_page(page_no: int, image: bytes) -> tuple[str, list[list[int] | N
         raise IngestError(f"{page_no}번째 장을 읽지 못했어요. 다시 올리거나 그 장의 글을 직접 붙여 넣어 주세요.") from None
     if not got.readable or not got.text.strip() or _NOT_READ.fullmatch(got.text.strip()):  # 글 대신 모델의 설명 한 줄이면 못 읽은 것이다(다시 읽는다)
         raise IngestError(f"{page_no}번째 장을 읽지 못했어요. 다시 올리거나 그 장의 글을 직접 붙여 넣어 주세요.")
-    boxes = []
-    for box in got.figures:
-        x0, y0, x1, y1 = (min(1000, max(0, int(v))) for v in (box.x0, box.y0, box.x1, box.y1))
-        boxes.append([x0, y0, x1, y1] if x1 - x0 >= 10 and y1 - y0 >= 10 else None)
-    return got.text.strip(), boxes
+    return got.text.strip(), [figure_box(box) for box in got.figures if isinstance(got.figures, list)]
+
+
+def figure_box(box) -> list[int] | None:
+    """그림 자리 하나 → [x0, y0, x1, y1](0~1000 안의 정수). {x0, y0, x1, y1}이나 수 넷의 목록을 받고, 수는 실수·글이어도 읽는다.
+    읽을 수 없거나 한 변이 10(1%)보다 작으면 None(잘못 짚은 것. 그 자리의 그림 줄만 빠지고 차례는 밀리지 않는다)."""
+    values = [box.get(key) for key in ("x0", "y0", "x1", "y1")] if isinstance(box, dict) else box if isinstance(box, list | tuple) and len(box) == 4 else None
+    try:
+        x0, y0, x1, y1 = (min(1000, max(0, round(float(value)))) for value in values or [])
+    except (TypeError, ValueError):
+        return None
+    return [x0, y0, x1, y1] if x1 - x0 >= 10 and y1 - y0 >= 10 else None
