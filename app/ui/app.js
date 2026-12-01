@@ -961,10 +961,11 @@ function pageText(html, figs) {
     el.replaceWith(el.localName === "msup" ? `${a}^${b}` : el.localName === "msub" ? `${a}_${b}` : `${a}_${b}^${c}`);
   }
   for (const el of doc.querySelectorAll("header, footer")) if (!el.parentElement.closest("article, main, section")) el.remove(); // 쪽 전체의 머리글·바닥글만(글 안의 머리글은 문제 제목일 수 있다)
-  if (figs) { // 메뉴·옆 칸 안의 그림은 아래에서 함께 빠진다
+  if (figs) { // 메뉴·옆 칸·숨긴 것 안의 그림은 먼저 뺀다
     doc.querySelectorAll(PAGE_JUNK.replace("img, picture, ", "")).forEach((el) => el.remove());
+    doc.querySelectorAll("[style]").forEach((el) => { if (el.style.display === "none" || el.style.visibility === "hidden") el.remove(); });
     for (const img of doc.querySelectorAll("img")) {
-      const src = img.getAttribute("src") || "", small = ["width", "height"].some((k) => Number(img.getAttribute(k)) > 0 && Number(img.getAttribute(k)) < 24);
+      const src = img.getAttribute("src") || "", small = ["width", "height"].some((k) => img.hasAttribute(k) && Number(img.getAttribute(k)) < 24); // 아이콘·추적 점(0 크기 포함)
       if (small || !/^(https?:|data:image\/(png|jpeg|gif|webp);base64,)/i.test(src)) continue;
       figs.srcs.push(src);
       const line = doc.createElement("p");
@@ -1024,11 +1025,13 @@ const lastFig = () => Math.max(0, ...Object.keys(FIGS || {}).map(Number), ...fig
     수정 화면에서 처음 그림을 더하면 저장된 그림도 함께 담아 둔다(저장할 때 그림을 통째로 바꾸므로) */
 async function pastedFigures({ from, srcs }) {
   await keepFigs($("new-text").value); // 새 그림 번호(from 다음)는 저장된 그림 번호보다 크다
+  const mine = FIGS; // 받는 사이 등록하거나 화면을 비우면(FIGS가 바뀐다) 받은 것을 버린다
   say(`그림 ${srcs.length}개를 받는 중…`);
   let missed = 0;
   for (const [i, src] of srcs.entries()) {
     const got = /^data:/i.test(src) ? { ok: true, data: { data: src } } : await api("/api/figures/fetch", { url: src });
     const png = got.ok && (await asPng(got.data.data));
+    if (FIGS !== mine) return;
     if (png) FIGS[from + i + 1] = png; else missed += 1;
   }
   renderDetect();

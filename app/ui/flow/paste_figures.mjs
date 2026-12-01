@@ -16,6 +16,7 @@ const page_html = (seed, green) => `<nav><img src="https://example.com/logo.png"
 <p>격자에 칠한 칸의 수를 return 하도록 solution 함수를 완성해 주세요.</p><img src="${REMOTE}" width="300" height="200">
 <p>위 그림처럼 칠합니다.</p><picture><source srcset="x.webp"><img src="${green}"></picture><p>아래는 받지 못하는 그림입니다.</p>
 <img src="${BLOCKED}"><p>아이콘 <img src="https://example.com/icon.png" width="16" height="16"> 은 뺍니다. (${seed})</p>
+<div style="display:none"><img src="https://example.com/hidden.png"></div><img src="https://example.com/pixel.gif" width="0" height="0">
 <h2>제한사항</h2><ul><li>1 ≤ n ≤ 100</li></ul><h2>입출력 예</h2><table><tr><th>n</th><th>result</th></tr><tr><td>2</td><td>4</td></tr><tr><td>3</td><td>9</td></tr></table></article>`
 const PLAIN = '칠한 칸 세기\n격자에 칠한 칸의 수를 return 하도록 solution 함수를 완성해 주세요.'
 
@@ -69,7 +70,7 @@ for (const viewport of VIEWPORTS) {
     await page.waitForFunction(() => /그림 2개를 넣었어요\. 1개는 받지 못해/.test(document.getElementById('read-note').textContent), null, { timeout: 8000 })
     const text = await page.locator('#new-text').inputValue()
     must(/완성해 주세요\.\n\n!\[그림 1\]\(fig:1\)\n\n위 그림처럼 칠합니다\.\n\n!\[그림 2\]\(fig:2\)\n\n아래는 받지 못하는 그림입니다\.\n\n!\[그림 3\]\(fig:3\)/.test(text), `그림 줄 자리가 다르다:\n${text}`)
-    must(!/fig:4|logo|icon/.test(text), '메뉴의 그림이나 아이콘이 들어갔다')
+    must(!/fig:4|logo|icon|hidden|pixel/.test(text), '메뉴·숨긴 그림이나 아이콘·0 크기 그림이 들어갔다')
     must(JSON.stringify(fetched) === JSON.stringify([REMOTE, BLOCKED]), `서버에 받으라고 한 주소가 다르다: ${fetched}`)
   })
   await need('미리보기에 받은 그림 둘과 자리 표시 하나가 보인다', async () => {
