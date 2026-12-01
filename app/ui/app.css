@@ -526,6 +526,9 @@ body.resizing .pane { pointer-events: none; }
 .prose h3:first-child { margin-top: 0; }
 .prose ul { display: grid; gap: 4px; padding-left: 18px; list-style: disc; }
 .prose ul li::marker { color: var(--faint); }
+.fig { margin: 12px 0; }
+.fig img { display: block; max-width: 100%; height: auto; border-radius: var(--r-md); box-shadow: var(--shadow-line); }
+.fig-missing { color: var(--muted); }
 .table-wrap { overflow-x: auto; border-radius: var(--r-md); background: var(--surface); box-shadow: var(--shadow-line); }
 .table-wrap table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 13px; line-height: 1.5; }
 .table-wrap th, .table-wrap td { padding: 7px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); word-break: normal; overflow-wrap: normal; }

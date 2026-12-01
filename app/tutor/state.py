@@ -398,6 +398,7 @@ class Analysis:
 class PageText:
     text: str
     readable: bool  # 거짓이면 그림에서 글을 읽지 못했다(그때의 text는 문제 글이 아니다). 빠진 답은 형식 실패다(읽었다고 짐작하지 않는다)
+    figures: Any = field(default_factory=list)  # 그림 자리 {x0, y0, x1, y1}(너비·높이를 1000으로 본 수). 글 속 [[FIGURE]] 줄과 같은 차례. 모양은 transcribe가 너그럽게 읽는다
 
 
 def fail(code: str, message: str) -> dict:
