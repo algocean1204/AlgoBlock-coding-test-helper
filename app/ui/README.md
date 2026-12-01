@@ -167,7 +167,7 @@ POST, 문제 하나에 대한 것 19개. 본문에 `id`가 필요하다.
 | `ALGOBLOCK_LLM_PROVIDER` | 공급자 강제(`claude`, `chatgpt`, `openai`) | 없음 |
 | `ALGOBLOCK_LLM_MODEL` | 모든 과정을 한 모델로 쓴다(개발·측정용) | 없음 |
 | `ALGOBLOCK_THEME_<과정>` | `모델:정도`로 과정 하나를 정한다(측정용. 예전 이름 `INGEST`는 문제 넣기 세 과정, `EXPLAIN`은 해설·피드백) | 없음 |
-| `ALGOBLOCK_LLM_TIMEOUT` | 모델 응답 제한(초) | 60 |
+| `ALGOBLOCK_LLM_TIMEOUT` | 모델 응답 제한(초). 풀이 준비의 코드 쓰기 호출은 이 값과 480 가운데 큰 값 | 60 |
 | `ALGOBLOCK_LLM_AUTH_DIR` | 로그인 토큰 폴더 | 데이터 폴더의 `auth` |
 | `ALGOBLOCK_LLM_USAGE_LOG` | 모델 호출마다 토큰 수 한 줄을 적는 파일(글과 키는 적지 않는다) | 데이터 폴더의 `usage.jsonl` |
 

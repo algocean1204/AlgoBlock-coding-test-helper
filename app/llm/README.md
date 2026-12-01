@@ -47,18 +47,18 @@
 
 `wire.py`의 `post_json`이 HTTP JSON 호출을 맡는다(본문이 없으면 GET: 모델 목록). Claude, OpenAI 키 경로와 임베딩이 쓴다. ChatGPT 요금제 경로(`openai/oauth/chat.py`의 `post_sse`)는 다시 보내지 않는다. 오류 코드마다: 사용 한도(`subscription_sharing_usage_limit_exceeded`)는 ChatGPT 설정의 사용량 안내를 `llm_rate_limited`로, 자격 없음·계정 확인 실패(401)는 이 연결을 멈추고 까닭을 연결 창에 남긴다(`llm_not_configured`), 잠깐의 장애(503 등)는 `llm_failed`다. `response.completed` 없이 끝난 스트림도 실패다.
 
-- 상태 408·409·429·500·502·503·504·529이면 최대 2번 다시 보낸다. 제한 시간(`ALGOBLOCK_LLM_TIMEOUT`, 기본 60초) 안에서만 다시 보낸다.
+- 상태 408·409·429·500·502·503·504·529이면 최대 2번 다시 보낸다. 제한 시간(`ALGOBLOCK_LLM_TIMEOUT`, 기본 60초. 호출이 `timeout`을 주면 그 값) 안에서만 다시 보낸다.
 - 기다리는 시간은 `retry-after`가 초 단위 숫자면 그 값, 아니면 1초·2초다. 한 번에 기다리는 시간은 5초가 상한이다.
 - 다시 보내도 실패하면 예외를 올린다.
   - 401·403: `LlmNotConfigured`("키를 확인해 주세요(상태 코드).").
   - 그 밖의 상태 코드: `LlmFailed`("공급자 오류(상태 코드)").
   - 연결 실패: `LlmFailed`("공급자에 연결하지 못했습니다.").
-  - 시간 제한 초과: `LlmTimeout`("60초를 넘겼습니다.").
+  - 시간 제한 초과: `LlmTimeout`("<제한>초를 넘겼습니다.". 기본이면 "60초를 넘겼습니다.").
 - 화면에 가는 오류 코드는 `tutor/common/errors.py`의 `llm_error`가 정한다.
 
 | 경우 | 오류 코드(상태) |
 | --- | --- |
-| 시간 초과 | `llm_timeout`(504). 글은 "60초를 넘겼습니다."로 고정이다 |
+| 시간 초과 | `llm_timeout`(504). 글은 실제 제한 시간을 적는다("60초를 넘겼어요.", 풀이 준비의 코드 쓰기는 "480초를 넘겼어요.") |
 | 공급자 401·403 | `llm_auth_failed`(401) |
 | 공급자 429(다시 보내도 실패) | `llm_rate_limited`(429) |
 | 키나 모델이 없음 | `llm_not_configured`(503) |
