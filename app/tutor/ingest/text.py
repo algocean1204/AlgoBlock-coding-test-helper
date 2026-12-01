@@ -46,6 +46,7 @@ def join_text(text: str | None, docs: list[tuple[str, bytes]]) -> str:
 
 
 _RULE = re.compile(r"[|: -]*-{3,}[|: -]*")  # 마크다운 표의 구분 줄 |---|:--|
+_FIGURE = re.compile(r"\[\[FIGURE \d+\.\d+\]\]")  # 장마다 다른 그림 표시(figures.PAGE_MARK). 겹친 자리의 같은 그림은 같은 줄로 본다
 OVERLAP = 30  # 겹침을 찾는 가장 많은 줄 수
 
 
@@ -53,7 +54,7 @@ def _rows(text: str) -> list[tuple[str, int]]:
     """(정규화한 줄, 원래 줄 번호). 빈 줄과 표 구분 줄은 건너뛴다."""
     rows = []
     for number, line in enumerate(text.splitlines()):
-        key = re.sub(r"\s+", " ", line).strip()
+        key = _FIGURE.sub("[[FIGURE]]", re.sub(r"\s+", " ", line).strip())
         if key and not _RULE.fullmatch(key):
             rows.append((key, number))
     return rows
@@ -64,6 +65,9 @@ def _same(x: str, y: str) -> bool:
     한 줄이 다른 줄의 앞부분이면(반만 읽힌 줄) 같은 줄이 아니다(drop_overlap의 반쪽 줄 갈래가 다룬다)."""
     if x == y or x.startswith(y) or y.startswith(x):
         return x == y
+    xs, ys = re.findall(r"\d+", x), re.findall(r"\d+", y)
+    if len(xs) == len(ys) and xs != ys:  # 수만 다른 줄('2번 상자를 …' / '3번 상자를 …')은 다른 줄이다(문제의 수는 한 글자도 틀리면 안 된다).
+        return False  # 글자 읽기가 수 안의 글자를 다르게 읽은 줄('11초'/'1l초', '100,000'/'100,00O')도 다른 줄로 본다: 겹친 줄이 한 번 더 남을 뿐 글이 빠지지는 않는다
     return min(len(x), len(y)) >= 6 and SequenceMatcher(None, x, y, autojunk=False).ratio() >= 0.85
 
 
@@ -77,7 +81,7 @@ def drop_overlap(before: str, after: str) -> tuple[str, str]:
     a, b = _rows(before), _rows(after)
     keys_a, keys_b = [key for key, _ in a], [key for key, _ in b]
     for k in range(min(OVERLAP, len(a), len(b)), 0, -1):
-        if _same_rows(keys_a[-k:], keys_b[:k]):
+        if _same_rows(keys_a[-k:], keys_b[:k]) and any(key != "[[FIGURE]]" for key in keys_b[:k]):  # 그림 줄끼리만 같은 것은 겹침이 아니다(이어진 다른 그림)
             return before, "\n".join(after.splitlines()[b[k - 1][1] + 1 :])
     last = keys_a[-1] if keys_a else ""
     if len(last) >= 4:  # 아주 짧은 줄은 우연히 앞부분이 같을 수 있다

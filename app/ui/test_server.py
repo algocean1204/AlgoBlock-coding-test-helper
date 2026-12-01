@@ -3286,6 +3286,60 @@ def upload() -> None:
     httpd.server_close()
 
 
+def figure_store() -> None:
+    """그림: 읽기가 그림 자리를 주고, 등록·수정 때 받은 PNG만 문제마다 보관해 /figure/<id>/<n>로 준다. 수정에서 안 보내면 그대로, 지우면 없다.
+    감지(모델)가 그림 줄을 문제 밖으로 짚어도 그림 줄은 남긴다."""
+    import threading
+    from http.client import HTTPConnection
+
+    from tutor.ingest import ocr as ocr_tool
+
+    reply = {"readable": True, "text": "두 수 a, b의 합을 return 하도록 solution 함수를 완성하세요.\n[[FIGURE]]\n그림처럼 더합니다.", "figures": [{"x0": 10, "y0": 20, "x1": 500, "y1": 600}]}
+    with use_llm(FakeLlm({"ingest.transcribe": [reply, reply]})), patch.object(ocr_tool, "run_ocr", return_value=""):
+        got = call("/api/problems/read", files=[{"name": "p.png", "data": b64(b"\x89PNG")}])[1]
+    assert "\n![그림 1](fig:1)\n" in got["text"] and got["figures"] == [{"n": 1, "page": 0, "box": [10, 20, 500, 600]}], got
+
+    png = b"\x89PNG\r\n\x1a\nfigure"
+    for figures, words in (([{"n": 1, "data": b64(b"GIF89a")}], "PNG만 받아요"), ([{"n": 0, "data": b64(png)}], "모양"), ([{"n": "1", "data": b64(png)}], "모양"),
+                           ([{"n": 1, "data": "%%%"}], "읽지 못했어요"), ([{"n": 1, "data": b64(png)}] * (server.MAX_FIGURES + 1), "모양"), ({"n": 1}, "모양")):
+        assert words in refuses("/api/problems/new", **GOOD, figures=figures), words
+    pid = call("/api/problems/new", **GOOD, figures=[{"n": 1, "data": "data:image/png;base64," + b64(png)}, {"n": 2, "data": b64(png + b"2")}])[1]["id"]
+    assert sorted(path.name for path in (server.FIGURES / pid).iterdir()) == ["1.png", "2.png"]
+    assert call("/api/state", id=pid)[1]["problem"]["figures"] == [1, 2] and call("/api/state", id=PID)[1]["problem"]["figures"] == []  # 화면은 보관한 그림만 그린다
+
+    httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    def get(path: str, host: str = "127.0.0.1"):
+        conn = HTTPConnection("127.0.0.1", httpd.server_port, timeout=60)
+        conn.request("GET", path, headers={"Host": host})
+        res = conn.getresponse()
+        out = res.status, dict(res.getheaders()), res.read()
+        conn.close()
+        return out
+
+    status, headers, data = get(f"/figure/{pid}/2")
+    assert (status, data, headers["Content-Type"], headers["X-Content-Type-Options"]) == (200, png + b"2", "image/png", "nosniff")
+    assert get(f"/figure/{pid}/01")[2] == png  # 앞의 0은 같은 번호
+    for path in (f"/figure/{pid}/3", f"/figure/{pid}/../{pid}/1", f"/figure/{PID}/1", f"/figure/{pid}/1.png", f"/figure/{pid}", f"/figure/{pid}/1000"):
+        assert get(path)[0] == 404, path
+    assert get(f"/figure/{pid}/1", host="evil.example")[0] == 403
+    call("/api/problems/edit", id=pid, **{**GOOD, "title": "제목만"})
+    assert get(f"/figure/{pid}/2")[0] == 200  # 안 보내면 그대로
+    call("/api/problems/edit", id=pid, **GOOD, figures=[{"n": 3, "data": b64(png)}])
+    assert (get(f"/figure/{pid}/2")[0], get(f"/figure/{pid}/3")[0]) == (404, 200)  # 보내면 통째로 바꾼다
+    call("/api/problems/delete", id=pid)
+    assert get(f"/figure/{pid}/3")[0] == 404 and not (server.FIGURES / pid).exists()
+    httpd.shutdown()
+    httpd.server_close()
+
+    text = "\n".join(["두 수의 합", "", "두 수 a, b의 합을 return 하도록 solution 함수를 완성하세요.", "![그림 1](fig:1)", "광고: 지금 가입하세요",
+                      "", "제한사항", "- a, b는 1 이상 100 이하입니다.", "", "| a | b | result |", "|---|---|---|", "| 1 | 2 | 3 |"])
+    out, _ = with_model(text, outline(title=1, noise=[[4, 5]]))
+    assert (out["kinds"][3], out["kinds"][4]) == ("", "noise"), out["kinds"]  # 짚은 구간 [4, 5] 가운데 그림 줄(4)만 남는다
+    assert detect("## 문제 설명\n![그림 1](fig:1)\n격자", fast=True)["title"] == "격자"  # 그림 줄은 제목이 아니다
+
+
 def color_tokens() -> None:
     """화면 색: 라이트는 :root, 다크는 :root[data-scheme="dark"] 한 벌. 부품 규칙에는 색 값을 박지 않는다."""
     import re
@@ -4060,6 +4114,7 @@ def math_render() -> None:
         "broken": "깨진 $\\frac{1$ 식", "href": "$\\href{javascript:alert(1)}{x}$", "img": "<img src=x onerror=alert(1)> 글", "script": "<script>alert(1)</script> 글",
         "link": "[x](javascript:alert(1)) 와 [y](JaVaScRiPt:alert(2))", "plain": "그냥 글입니다. 수식 없음.",
         "big": "가나다 $ " * 8000, "dollars": "$" * 1000 + "\n" + "$a$ " * 300, "long": "x_i " * 12000, "open_br": "\\[ a " * 12000, "open_par": "\\( a " * 12000, "tickmath": "값 $a `b` c$ 끝", "rejcode": "\\$`10^5`$", "rejbold": "$$a `**x**` c$",
+        "fig": "앞 글\n![그림 1](fig:1)\n뒤 글",
     }
     script = "const esc = (t) => String(t ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\n" + source + """
 globalThis.window = globalThis;
@@ -4073,9 +4128,16 @@ for (const [k, text] of Object.entries(cases)) {
   const shown = tex.map((x) => katex.renderToString(x, { throwOnError: false, trust: false }));
   out[k] = { html, ms, tex, shown };
 }
-console.log(JSON.stringify(out));
+const figs = rich("| a | b |\\n| --- | --- |\\n| 1 | 2 |\\n![그림 2](fig:2)\\n![그림 9](fig:9)\\n글 ![그림 3](fig:3) 안\\n![x](javascript:alert(1))", true, false,
+  (n) => (n === 2 ? '/figure/u1/2" onerror="x' : n === 3 ? "/figure/u1/3" : ""));
+console.log(JSON.stringify({ out, figs }));
 """ % (json.dumps(str(HERE / "katex" / "katex.min.js")), json.dumps(cases))
-    got = json.loads(subprocess.run([node, "-"], input=script, capture_output=True, text=True, check=True).stdout)  # 큰 입력이라 인자 대신 표준 입력으로(리눅스는 인자 하나에 128KB까지다)
+    both = json.loads(subprocess.run([node, "-"], input=script, capture_output=True, text=True, check=True).stdout)  # 큰 입력이라 인자 대신 표준 입력으로(리눅스는 인자 하나에 128KB까지다)
+    got, figs = both["out"], both["figs"]
+    # 그림 줄: 주소를 주면 그 주소의 그림(글의 주소가 아니라 앱이 정한 주소, 따옴표는 이스케이프), 없으면 자리 표시. 문단 속 그림 꼴과 다른 주소는 그림이 아니다
+    assert figs.count("<img ") == 1 and 'src="/figure/u1/2&quot; onerror=&quot;x"' in figs and "</table>" in figs, figs
+    assert '<p class="fig-missing">[그림 9]</p>' in figs and "/figure/u1/3" not in figs, figs
+    assert '<p class="fig-missing">[그림 1]</p>' in got["fig"]["html"] and "<img" not in got["fig"]["html"], got["fig"]["html"]
     math = lambda k: len(re.findall(r'class="katex"|data-tex=', got[k]["html"]))  # noqa: E731  (KaTeX 결과나 렌더 자리)
     for k in ("sub", "paren", "bracket"):
         assert math(k) >= 1, (k, got[k]["html"])
@@ -4673,7 +4735,8 @@ def read_check() -> None:
     fake = FakeLlm({"ingest.transcribe": [{"readable": True, "text": good}] * 2, "ingest.tables": [tables("8"), tables("9"), tables("8"), tables("9")]})
     with use_llm(fake), patch.object(ocr_tool, "run_ocr", return_value=""):
         got = call("/api/problems/read", files=[png])[1]
-    assert got["text"] == good and got["doubts"] == [{"where": "1번째 장 표", "note": "2번째 줄 1번째 칸을 읽을 때마다 다르게 읽었어요: 5 / 8 / 9"}], got
+    [doubt] = got["doubts"]  # 두 번은 함께 불러 어느 쪽이 8인지는 정해지지 않는다(값의 차례는 처음 읽은 것이 먼저)
+    assert got["text"] == good and doubt["where"] == "1번째 장 표" and doubt["note"] in [f"2번째 줄 1번째 칸을 읽을 때마다 다르게 읽었어요: 5 / {a} / {b}" for a, b in (("8", "9"), ("9", "8"))], got
     assert [c["task"] for c in fake.calls].count("ingest.transcribe") == 2, fake.calls
 
 
@@ -5420,6 +5483,7 @@ def main() -> None:
     stages_split_verify()
     newest_models()
     read_check()
+    figure_store()
     cross_cases()
     way_saved()
     read_write_apart()

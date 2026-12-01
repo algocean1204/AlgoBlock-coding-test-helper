@@ -4,6 +4,7 @@
 import re
 
 from . import ocr as ocr_tool
+from .figures import PAGE_MARK
 
 NUMBER = re.compile(r"\d+(?:,\d{3})*")
 
@@ -24,7 +25,7 @@ def ocr_doubts(done: dict) -> list[dict]:
             seen[index] = ocr_tool.run_ocr(page)
         if not ocr_tool.ocr_ok(seen[index]):
             continue
-        ai, ocr = numbers(part), numbers(seen[index])
+        ai, ocr = numbers(PAGE_MARK.sub("", part)), numbers(seen[index])  # 그림 표시의 장·차례 번호는 글이 아니다
         if ai - ocr and ocr - ai:
             out.append({"where": f"{index + 1}번째 장", "page": index, "ai": " ".join(sorted(ai - ocr, key=lambda n: (len(n), n))),
                         "ocr": " ".join(sorted(ocr - ai, key=lambda n: (len(n), n)))})
