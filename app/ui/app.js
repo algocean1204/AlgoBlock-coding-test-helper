@@ -1109,6 +1109,14 @@ function clearError() {
 /** 수정에서 글(공백 차이는 빼고)이나 케이스를 바꿨다: 서버가 풀이를 다시 준비할 수 있다(edit). */
 const editRedo = () => !!EDIT && (EDIT.text.split(/\s+/).join(" ") !== keptText().trim().split(/\s+/).join(" ") || EDIT.cases !== caseKey(formCases()) || EDIT.flags !== flagKey());
 
+/** 확인 화면: 읽어 온 글(수정 화면이면 저장한 글) 옆에 원본 이미지를 장 차례로 둔다. 확인이 필요한 곳의 장을 누르면 그 장으로 간다. */
+function renderOriginals() {
+  const pages = filesRead || EDIT ? FILES.filter((x) => x.image) : [];
+  setHtml($("originals"), pages.map((x, i) => `<figure class="page" id="page-${i + 1}" tabindex="-1"><figcaption>${i + 1}번째 장</figcaption><img src="${esc(x.url)}" alt="원본 ${i + 1}번째 장"></figure>`).join(""));
+  $("originals").hidden = !pages.length;
+  $("text-row").classList.toggle("with-originals", !!pages.length);
+}
+
 function renderFiles() {
   $("file-list").hidden = !FILES.length;
   $("read-files").toggleAttribute("data-ai", connected() && FILES.some((x) => x.image)); // 사진은 AI가 읽는다
@@ -1117,6 +1125,7 @@ function renderFiles() {
   syncForm();
   $("file-list").innerHTML = FILES.map((x, i) => `<li class="file"><span class="no">${i + 1}</span>${x.image ? `<img src="${esc(x.url)}" alt="${esc(x.name)}" title="${esc(x.name)}">` : `<span class="file-name">${esc(x.name)}</span>`}
     <button type="button" class="btn quiet small" data-file-drop="${i}" aria-label="${i + 1}번 파일 빼기">빼기</button></li>`).join("");
+  renderOriginals();
 }
 
 function setFiles(list) {
@@ -1220,8 +1229,9 @@ function dropTitleLine(text, title) {
 }
 /** 읽은 글을 대조해 어긋난 곳(서버가 한 번 다시 읽고도 남은 것). 글 칸 바로 위에 목록으로. */
 function showDoubts(list) {
-  const rows = (list || []).map((d) => (d.note ? `${d.where}: ${d.note}` : `${d.where}: AI는 ${d.ai}, 글자 읽기는 ${d.ocr}`));
-  $("doubts").innerHTML = rows.length ? `<span><strong>확인이 필요한 곳 ${rows.length}개</strong><ul>${rows.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></span>` : "";
+  const rows = (list || []).map((d) => [d.note ? `${d.where}: ${d.note}` : `${d.where}: AI는 ${d.ai}, 글자 읽기는 ${d.ocr}`, (/^(\d+)번째 장/.exec(d.where || "") || [])[1]]);
+  const item = ([text, page]) => (page && document.getElementById(`page-${page}`) ? `<li><button type="button" class="link-btn" data-doubt-page="${page}" aria-controls="originals">${esc(text)}</button></li>` : `<li>${esc(text)}</li>`); // 원본 칸에 그 장이 있으면 눌러 그 장으로
+  $("doubts").innerHTML = rows.length ? `<span><strong>확인이 필요한 곳 ${rows.length}개</strong><ul>${rows.map(item).join("")}</ul></span>` : "";
   $("doubts").hidden = !rows.length;
 }
 
@@ -1264,6 +1274,15 @@ async function readFiles(keep) {
   return true;
 }
 
+/** 수정 화면: AI가 대조로 만든 숨은 테스트(읽기만). 효율성 테스트는 입력이 커서 수만 */
+function renderMade(p) {
+  const list = p.made_cases || [], large = p.made_large || 0, word = Object.fromEntries(MADE_KINDS);
+  $("made-sum").textContent = `AI가 만든 테스트 ${list.length + large}개`;
+  $("made-list").innerHTML = list.map((c) => `<li>${word[c.tag] ? `<span class="tag">${word[c.tag]}</span> ` : ""}<code>${esc(c.input)}</code> → <code>${esc(c.expected)}</code></li>`).join("")
+    + (large ? `<li class="muted">효율성 테스트 ${large}개(입력이 커서 보이지 않아요)</li>` : "");
+  $("made-box").hidden = !(list.length + large);
+}
+
 function formMode(editing) {
   $("new-title-h").textContent = editing ? "문제 수정" : "내 문제 넣기";
   // 수정은 준비 없이 바로 저장한다. 등록 화면의 글을 그대로 쓰지 않는다
@@ -1274,6 +1293,7 @@ function formMode(editing) {
   $("new-mode").disabled = editing; // 입출력 방식은 등록할 때만 고른다(바꾸면 케이스와 코드가 모두 달라진다)
   $("new-mode-note").hidden = !editing;
   $("edit-confirm").hidden = true;
+  if (!editing) $("made-box").hidden = true;
   clearError();
 }
 
@@ -1330,6 +1350,7 @@ async function showEdit(pid) {
   resetCases();
   setFiles(p.assets.map((a) => ({ name: a.name, kind: a.type, image: IMAGE_KINDS.includes(a.type), url: `/asset/${pid}/${a.n}`, asset: a }))); // 새로 올리지 않으면 그대로 둔다
   putRows(own);
+  renderMade(p);
   syncForm();
   renderDetect();
   detect(true); // 미리보기의 구역만 나눈다(수정은 칸을 덮지 않는다)
@@ -1501,7 +1522,7 @@ function prepWatch(pid) {
     if (S.view !== "code" || S.pid !== pid) return;
     const r = await api("/api/prep", { id: pid });
     if (prepTimer !== id || S.view !== "code" || S.pid !== pid) return; // 그사이 상태를 다시 받았다(그쪽이 다시 건다)
-    if (r.ok && r.data.preparing === !!S.problem.preparing && r.data.checking === !!S.problem.checking) prepWatch(pid);
+    if (r.ok && r.data.preparing === !!S.problem.preparing && r.data.checking === !!S.problem.checking && (r.data.tries || []).length === (S.problem.tries || []).length) prepWatch(pid);
     else loadState();
   }, 3000);
 }
@@ -1603,9 +1624,19 @@ const madeOnly = (cases) => cases.some((c) => c.made && c.status === "failed") &
 /* made-pure:end */
 
 /** 등록한 문제의 준비·검증 한 줄: "풀이 준비 중 · 숨은 테스트 n개(경계 · 함정 · 무작위) · 효율성 n개 · 검증: 예시와 대조 모두 통과". 준비는 두 걸음이다(풀이 순서 → 숨은 테스트) */
+/** 준비의 진행: 이번 실행에서 풀이 가이드를 예시로 채점한 결과(tries)로 지금 어디쯤인지. 풀이는 세 번까지 쓴다 */
+function triesLine(p) {
+  const t = p.tries || [], last = t[t.length - 1];
+  if (p.checking) return last === "passed" ? "AI 풀이가 예시를 통과했어요" : "";
+  if (!p.preparing) return "";
+  if (!t.length) return "AI가 풀이를 쓰는 중";
+  if (last === "passed") return "AI 풀이가 예시를 통과했어요 · 블록 나누는 중";
+  if (last === "none" || t.length >= 3) return `${last === "none" ? "AI가 풀이를 썼어요" : "AI 풀이가 예시를 통과하지 못했어요"} · 블록 나누는 중`;
+  return `AI 풀이가 예시를 통과하지 못해 다시 푸는 중(${t.length + 1}번째)`;
+}
 function renderCheckLine(p) {
   const c = p.check || {}, better = p.better && !p.preparing, hold = p.hold && !p.preparing && connected();
-  const parts = p.sample ? [] : [p.preparing ? "풀이 준비 중" : p.checking ? "숨은 테스트 만드는 중" : "", hold ? "문제 글로 보이지 않아 풀이 준비를 미뤘어요" : "", madeLine(c), p.verified_name ? `검증: ${p.verified_name}` : "", c.why && p.verified !== "all" ? String(c.why) : "", p.prepare_failed && !p.preparing ? "튜터가 풀이 순서를 준비하지 못했어요." : "",
+  const parts = p.sample ? [] : [p.preparing ? "풀이 준비 중" : p.checking ? "숨은 테스트 만드는 중" : "", triesLine(p), hold ? "문제 글로 보이지 않아 풀이 준비를 미뤘어요" : "", madeLine(c), p.verified_name ? `검증: ${p.verified_name}` : "", c.why && p.verified !== "all" ? String(c.why) : "", p.prepare_failed && !p.preparing ? "튜터가 풀이 순서를 준비하지 못했어요." : "",
     better ? "튜터의 풀이를 더 정확한 것으로 바꿀 수 있어요" : "", better ? "다시 준비하면 대화·해설·블록 칸은 처음부터예요(코드 칸과 제출 기록은 남아요)" : ""].filter(Boolean).map(esc); // 준비가 실패로 끝났으면 말하고 다시 준비하는 길을 둔다
   if (p.preparing) parts[0] += ` <span class="secs" data-since="${S.prepAt}">${since(S.prepAt)}초</span> · 보통 1분 안팎`; // 다른 기다림 표시처럼 지난 초
   const doubts = !p.sample && p.verified !== "all" && Array.isArray(c.doubts) ? c.doubts.filter((d) => d && d.where && d.note) : []; // 대조가 남긴 확인이 필요한 곳(예시가 풀이와 맞지 않음, 원본과 다르게 읽힌 예시 등)
@@ -3636,6 +3667,15 @@ document.addEventListener("click", (e) => {
     return void ($("file-list").querySelectorAll("button")[Math.min(i, FILES.length - 1)] || $("drop")).focus();
   }
   if (el.dataset.asset) return void openAsset(Number(el.dataset.asset));
+  if (el.dataset.doubtPage) { // 확인이 필요한 곳의 장을 원본 칸에서 보인다(잠깐 테두리로 짚는다)
+    const page = $(`page-${el.dataset.doubtPage}`);
+    if (!page) return;
+    $("originals").scrollTop = page.offsetTop - 8;
+    page.classList.remove("flash");
+    void page.offsetWidth; // 다시 누르면 다시 짚는다
+    page.classList.add("flash");
+    return void page.focus({ preventScroll: true });
+  }
   if (el.dataset.noiseRestore !== undefined) { // 문제 밖으로 본 줄을 되돌려 남기거나 다시 뺀다. 다시 그린 뒤 같은 자리의 단추로
     const line = el.dataset.noiseRestore, at = [...$("noise-lines").querySelectorAll("[data-noise-restore]")].indexOf(el);
     KEEP.has(line) ? KEEP.delete(line) : KEEP.add(line);

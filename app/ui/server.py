@@ -231,6 +231,7 @@ LOCKS: dict[str, threading.Lock] = defaultdict(threading.Lock)  # 문항마다 �
 PREPARED: set[str] = set()
 PREPARING: set[str] = set()  # 지금 뒤에서 미리 만들기가 도는 문항(화면이 '준비 중'을 보여 준다)
 PREP_FAILED: set[str] = set()  # 마지막 미리 만들기가 실패한 문항(화면이 '준비하지 못했어요'와 '다시 준비'를 보여 준다)
+TRIES: defaultdict[str, list[str]] = defaultdict(list)  # 미리 만들기 동안 풀이 가이드를 예시로 채점한 결과(passed·failed…). 화면이 준비의 진행으로 보인다(이 실행 동안만)
 RECHECKED: set[str] = set()  # 이 프로세스에서 대조를 시작한 문항(대조 없이 준비해 둔 등록 문제를 열 때 한 번)
 CHECKING: Counter = Counter()  # 문항마다 지금 뒤에서 도는 대조(준비의 2걸음) 수(화면의 '숨은 테스트 만드는 중'). 겹친 두 대조 가운데 먼저 끝난 쪽이 표시를 걷지 않게 센다
 CHECK_LOCK = threading.Lock()
@@ -440,7 +441,10 @@ def verify(pid: str, code: str, quick: bool = False) -> dict | None:
     language, kinds = LANG.get(pid, found.language), tuple(kind for kind in KINDS if kind != "efficiency") if quick else KINDS
     # 끝나지 않는 반복이 채점기 기본 제한(10초)까지 기다렸다. 기본 문제는 그 언어의 효율성 제한(최소 2초)으로 줄인다
     limit = ((BUILTIN.get(pid) or {}).get("limits") or {}).get(language)
-    return tutor_view(grade(found, language, code, kinds, stop_after=1 if quick else None, timeout=max(2.0, limit) if quick and limit else None))
+    report = tutor_view(grade(found, language, code, kinds, stop_after=1 if quick else None, timeout=max(2.0, limit) if quick and limit else None))
+    if not quick and pid in PREPARING:
+        TRIES[pid].append(str((report or {}).get("status") or "none"))
+    return report
 
 
 def given(pid: str, language: str) -> dict | None:
@@ -636,6 +640,7 @@ def prepare_later(pid: str) -> None:
     PREPARED.add(pid)
     PREPARING.add(pid)
     PREP_FAILED.discard(pid)
+    TRIES.pop(pid, None)
 
     def run():
         fresh = False
@@ -1575,6 +1580,12 @@ def save_figures(pid: str, figures: dict[int, bytes]) -> None:
         (FIGURES / pid).mkdir(parents=True)
         for n, data in figures.items():
             (FIGURES / pid / f"{n}.png").write_bytes(data)
+
+
+def clip(text, most: int = 300) -> str:
+    """화면에 보일 만큼만(길면 앞부분과 전체 글자 수)."""
+    text = str(text)
+    return text if len(text) <= most else f"{text[:most]}… ({len(text):,}자)"
 
 
 def figure_list(pid: str) -> list[int]:
@@ -2610,6 +2621,9 @@ def state_body(t, p, body: dict) -> dict:
     examples = row["examples"] if row else [{"input": case["input"], "expected": case["expected"], "note": ""} for case in p.cases if case.get("kind", "example") == "example"]
     # 내가 등록한 문제는 수정 화면이 숨긴 케이스까지 값을 보여 준다(내가 넣은 것이다). 문제 화면은 examples만 쓴다
     mine = {} if p.sample else {"own_cases": [{"input": case["input"], "expected": case["expected"], "hidden": case.get("kind", "example") != "example"} for case in p.cases if not case.get("made")],
+                                "made_cases": [{"tag": case.get("tag") or "", "input": clip(case["input"]), "expected": clip(case["expected"])}
+                                               for case in p.cases if case.get("made") and case.get("kind") != "efficiency"],  # 대조로 만든 숨은 테스트(수정 화면에서 읽기만)
+                                "made_large": sum(bool(case.get("made")) and case.get("kind") == "efficiency" for case in p.cases),
                                 **{key: getattr(p, key, False) is True for key in (*ANSWER_FLAGS, "hold")}}  # hold: 문제 글로 보이지 않아 뒤 준비를 미뤘다
     return {"problem": {"id": pid, "title": p.title, "language": ctx.language, "text": p.text, "sample": p.sample, "builtin": p.builtin, "mode": p.mode,
                         "theme": p.theme, "theme_name": p.theme_name or (theme_name(planned) if planned else ""), "level": p.level, **labels_of(t, p, ctx.language),
@@ -2620,7 +2634,7 @@ def state_body(t, p, body: dict) -> dict:
                                   "passed_now": passed_now,
                                   "unaided_open": unaided_open(p, problem_subs(t, pid), study, talked, passed_now)},
                         "code": ctx.direct_code or "", "passed": passed, "submitted": total,
-                        "tools": tools(), "preparing": pid in PREPARING, "checking": pid in CHECKING, "better": better_of(p, ctx.language) is not None,
+                        "tools": tools(), "preparing": pid in PREPARING, "checking": pid in CHECKING, "tries": list(TRIES.get(pid, [])), "better": better_of(p, ctx.language) is not None,
                         "prepare_failed": pid in PREP_FAILED and ctx.plan is None, "assets": assets(pid), "figures": figure_list(pid), "checkpoint_at": (checkpoint(pid, ctx.language) or {}).get("at"), **mine},
             "session": t.session(pid, body.get("mode")).body, "blocks": read_json(BLOCKS_FILE, {}).get(pid, {}), "own_way": pid in read_json(OWN_FILE, {}),
             "way": way_of(t, pid), "has_feedback": t.store.get_feedback(pid) is not None, "block_facts": block_facts(ctx, p, body.get("mode"))}
@@ -3129,7 +3143,7 @@ def handle(path: str, body: dict) -> tuple[int, dict]:
     p = problem(body)
     pid = p.id
     if path == "/api/prep":  # 준비 중 폴링: 준비·대조 표시만 돌려준다(전체 상태는 값이 바뀔 때만 화면이 다시 받는다)
-        return 200, {"id": pid, "preparing": pid in PREPARING, "checking": pid in CHECKING}
+        return 200, {"id": pid, "preparing": pid in PREPARING, "checking": pid in CHECKING, "tries": list(TRIES.get(pid, []))}
     with tutor() as t:
         if t.store.load(pid) is None:  # 기본 문제는 처음 열 때 엔진 저장소에 넣는다(마지막으로 고른 언어로)
             t.store.put_problem(pid, first_language(p), p.text, title=p.title)
