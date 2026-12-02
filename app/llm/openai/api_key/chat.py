@@ -30,6 +30,7 @@ def complete(model: str, messages: list[dict], *, images=None, params: dict | No
         URL,
         {"Authorization": f"Bearer {_key()}", "Content-Type": "application/json"},
         body,
+        timeout=params.get("timeout"),
     )
 
 

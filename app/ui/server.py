@@ -11,12 +11,16 @@ import ast
 import atexit
 import base64
 import hashlib
+import http.client
+import ipaddress
 import json
 import os
 import re
 import shutil
 import signal
+import socket
 import sqlite3
+import ssl
 import sys
 import threading
 import time
@@ -29,6 +33,7 @@ from functools import lru_cache, partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote, urljoin, urlsplit
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]  # 저장소 루트(.env). app/ 아래에 ui·tutor·llm·judge·packaging이 있다
@@ -54,10 +59,12 @@ from tutor.debug.rules import out_key  # noqa: E402
 from tutor.turn.code_check import compile_easy  # noqa: E402
 from tutor.save.respond import blocks_body, shown_count  # noqa: E402
 from tutor.ingest import IngestError, ocr_doubts, outline, read_pages, reread  # noqa: E402
+from tutor.ingest.figures import FIG_LINE  # noqa: E402
 from tutor.ingest.files import split_files  # noqa: E402
+from tutor.ingest.tables import PageTables, table_messages  # noqa: E402
 from tutor.eval.scenarios import all_scenarios  # noqa: E402
 from tutor.knowledge.ontology import PITFALL_GROUPS, PITFALLS, TECHNIQUES, pitfall_text, technique_name, techniques_of  # noqa: E402
-from tutor.llm import LlmNotConfigured, themes, use_llm  # noqa: E402
+from tutor.llm import LlmError, LlmNotConfigured, llm, model_name, themes, use_llm  # noqa: E402
 from tutor.state import Solution  # noqa: E402
 from tutor.store.sqlite import now  # noqa: E402
 
@@ -102,6 +109,9 @@ LARGE = DATA / "large"  # 등록한 문제의 효율성 케이스 <문제 id>/<�
 ASSETS = DATA / "assets"  # 등록할 때 올린 원본 <문제 id>/<순번 두 자리>.<확장자>, 원래 이름은 index.json
 ASSET_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "gif": "image/gif",
                "pdf": "application/pdf", "md": "text/plain", "txt": "text/plain"}  # md·txt는 HTML로 읽히지 않게 글로 준다
+FIGURES = DATA / "figures"  # 문제 글의 그림 ![그림 n](fig:n) <문제 id>/<n>.png. 화면이 원본 이미지에서 잘라 보낸다(원본을 바꿔도 남게 assets와 따로 둔다)
+MAX_FIGURES = 100
+PNG = b"\x89PNG\r\n\x1a\n"
 OWN_ID = re.compile(r"u[0-9a-f]{8}")  # 사용자가 등록한 문항 id
 PREPARE = os.environ.get("ALGOBLOCK_UI_PREPARE", "1") != "0"  # 0이면 문항을 열 때 뼈대를 미리 뽑지 않는다(개발 중 모델 호출 아끼기)
 
@@ -221,6 +231,7 @@ LOCKS: dict[str, threading.Lock] = defaultdict(threading.Lock)  # 문항마다 �
 PREPARED: set[str] = set()
 PREPARING: set[str] = set()  # 지금 뒤에서 미리 만들기가 도는 문항(화면이 '준비 중'을 보여 준다)
 PREP_FAILED: set[str] = set()  # 마지막 미리 만들기가 실패한 문항(화면이 '준비하지 못했어요'와 '다시 준비'를 보여 준다)
+TRIES: defaultdict[str, list[str]] = defaultdict(list)  # 미리 만들기 동안 풀이 가이드를 예시로 채점한 결과(passed·failed…). 화면이 준비의 진행으로 보인다(이 실행 동안만)
 RECHECKED: set[str] = set()  # 이 프로세스에서 대조를 시작한 문항(대조 없이 준비해 둔 등록 문제를 열 때 한 번)
 CHECKING: Counter = Counter()  # 문항마다 지금 뒤에서 도는 대조(준비의 2걸음) 수(화면의 '숨은 테스트 만드는 중'). 겹친 두 대조 가운데 먼저 끝난 쪽이 표시를 걷지 않게 센다
 CHECK_LOCK = threading.Lock()
@@ -430,7 +441,10 @@ def verify(pid: str, code: str, quick: bool = False) -> dict | None:
     language, kinds = LANG.get(pid, found.language), tuple(kind for kind in KINDS if kind != "efficiency") if quick else KINDS
     # 끝나지 않는 반복이 채점기 기본 제한(10초)까지 기다렸다. 기본 문제는 그 언어의 효율성 제한(최소 2초)으로 줄인다
     limit = ((BUILTIN.get(pid) or {}).get("limits") or {}).get(language)
-    return tutor_view(grade(found, language, code, kinds, stop_after=1 if quick else None, timeout=max(2.0, limit) if quick and limit else None))
+    report = tutor_view(grade(found, language, code, kinds, stop_after=1 if quick else None, timeout=max(2.0, limit) if quick and limit else None))
+    if not quick and pid in PREPARING:
+        TRIES[pid].append(str((report or {}).get("status") or "none"))
+    return report
 
 
 def given(pid: str, language: str) -> dict | None:
@@ -447,7 +461,17 @@ def problem_shape(pid: str, language: str) -> dict:
     그리고 이 언어에서 증명된 언어 함정(틀린 곳 찾기가 실패와 맞는 것을 고른다. 기본 문제만, 없으면 빈 목록)."""
     p = PROBLEMS.get(pid)
     traps = ((BUILTIN.get(pid) or {}).get("traps") or {}).get(language, [])
-    return {} if p is None else {"mode": p.mode, "starter": starter_of(p, language), "many_answers": getattr(p, "many_answers", False) is True, "traps": traps}
+    return {} if p is None else {"mode": p.mode, "starter": starter_of(p, language), "many_answers": getattr(p, "many_answers", False) is True, "traps": traps,
+                                 "figures": figure_paths(pid, p.text)}
+
+
+MODEL_FIGURES = 20  # 풀이 모델에 붙이는 그림 수 상한(그림 하나가 모델 입력 수백~수천 토큰이다)
+
+
+def figure_paths(pid: str, text: str) -> list[str]:
+    """문제 글에 나온 차례의 보관한 그림 파일 경로(엔진이 풀이 모델에 붙인다). 같은 그림은 한 번, 앞에서부터 MODEL_FIGURES개."""
+    saved = set(figure_list(pid))
+    return [str(FIGURES / pid / f"{n}.png") for n in dict.fromkeys(int(n) for n in FIG_LINE.findall(text)) if n in saved][:MODEL_FIGURES]
 
 
 def cross_mode(pid: str) -> str | None:
@@ -492,10 +516,67 @@ def cross_run(pid: str, code: str, brute: str, maker: str, bounds: list, gen: in
 
 
 def cross_done(pid: str, verdict: dict, gen: int | None = None) -> None:
-    """대조 결과(검증, 쓴 호출 수와 급, 확인이 필요한 곳, 까닭)를 문제에 남긴다. 다음에 열 때 다시 대조하지 않는다. gen은 cross_run과 같다."""
+    """대조 결과(검증, 쓴 호출 수와 급, 확인이 필요한 곳, 까닭)를 문제에 남긴다. 다음에 열 때 다시 대조하지 않는다. gen은 cross_run과 같다.
+    정석 풀이가 예시를 끝내 통과하지 못했으면(examples_failed) 원본 이미지에서 예시를 다시 읽어 견준 결과를 확인이 필요한 곳에 더한다."""
+    if gen is not None and GEN[pid] != gen:  # 그사이 글을 고쳤거나 언어를 바꿨다: 남기지 않는다(다시 읽기도 하지 않는다)
+        return
+    if verdict.get("examples_failed"):
+        try:
+            again = reread_examples(pid)
+        except Exception as exc:  # noqa: BLE001 - 덤이다: 실패해도 대조 결과는 남긴다
+            print(f"reread {pid}: {type(exc).__name__}: {exc}"[:300], file=sys.stderr)
+            again = []
+        verdict = {**verdict, "doubts": [*(verdict.get("doubts") or []), *again]}
     with FILE_LOCK_ROWS:
         if gen is None or GEN[pid] == gen:
             set_row(pid, check={**verdict, "at": now()}, pending=None)
+
+
+def reread_examples(pid: str) -> list[dict]:
+    """원본 이미지에서 표만 다시 읽어(이미지마다 모델 1회, task ingest.tables) 지금 예시와 견준다. 예시는 바꾸지 않고 다른 곳을 [{where, note}]로 낸다.
+    다시 읽은 예시 수가 같으면 차례로, 다르면 입력이 같은 것끼리 견준다. 다른 곳이 없으면 그렇다고 한 줄 낸다(풀이가 문제를 잘못 이해했을 수 있다).
+    함수 방식(입출력 예 표)의 등록 문제만. 원본 이미지가 없거나 표를 하나도 읽지 못하면 []."""
+    p = PROBLEMS.get(pid)
+    if p is None or p.mode != "function" or not OWN_ID.fullmatch(pid):
+        return []
+    shown = [case for case in p.cases if case.get("kind", "example") == "example" and not case.get("made")]
+    found = []
+    for asset in assets(pid):
+        file = ASSETS / pid / f"{asset.get('n', 0):02d}.{asset.get('type')}"
+        if asset.get("type") not in ("png", "jpg", "jpeg", "webp", "gif") or not file.is_file():
+            continue
+        try:
+            got = llm(model_name()).use(table_messages(), PageTables, images=[file.read_bytes()], task="ingest.tables")
+        except LlmError:
+            continue
+        for table in got.tables:
+            rows = [row.cells for row in table.rows]
+            if len(rows) >= 2 and not any("|" in cell for cells in rows for cell in cells):
+                found += table_cases("\n".join(["| " + " | ".join(rows[0]) + " |", "|" + " --- |" * len(rows[0]), *("| " + " | ".join(cells) + " |" for cells in rows[1:])]))["cases"]
+    if not found or not shown:
+        return []
+
+    def value(text: str):
+        try:
+            return json.loads(text)
+        except (TypeError, ValueError):
+            return text
+
+    short = lambda text: text if len(text) <= 120 else text[:117] + "…"  # noqa: E731
+    pairs = list(zip(shown, found)) if len(found) == len(shown) else [
+        (case, next((new for new in found if value(new["input"]) == value(case["input"])), None)) for case in shown]
+    if not any(new is not None for _, new in pairs):  # 견준 예시가 하나도 없다: 같다고 말하지 않는다
+        return [{"where": "예시", "note": f"원본을 다시 읽었지만 예시 수가 달라 견주지 못했어요(지금 {len(shown)}개, 원본 {len(found)}개). 원본과 견줘 주세요."}]
+    out = []
+    for case, new in pairs:
+        if new is None:  # 원본에서 같은 입력을 찾지 못했다(입력을 잘못 읽었을 수 있다): 같다고 말하지 않고 그 예시를 짚는다
+            out.append({"where": f"예시 {case['id']}", "note": f"원본에서 같은 입력의 예시를 찾지 못했어요(지금 {len(shown)}개, 원본 {len(found)}개). 원본과 견줘 주세요."})
+            continue
+        if value(new["input"]) != value(case["input"]):
+            out.append({"where": f"예시 {case['id']}", "note": f"원본을 다시 읽으니 입력이 달라 보여요. 지금: {short(case['input'])}, 원본: {short(new['input'])}. 원본과 견줘 고쳐 주세요."})
+        elif value(new["expected"]) != value(case["expected"]):
+            out.append({"where": f"예시 {case['id']}", "note": f"원본을 다시 읽으니 기대 결과가 달라 보여요. 지금: {short(case['expected'])}, 원본: {short(new['expected'])}. 원본과 견줘 고쳐 주세요."})
+    return out or [{"where": "예시", "note": "원본을 다시 읽어도 예시는 같아요. AI가 문제(그림의 규칙 포함)를 잘못 이해했을 수 있어요."}]
 
 
 def cross_later(pid: str, report: dict | None, tiers: list) -> None:
@@ -559,6 +640,7 @@ def prepare_later(pid: str) -> None:
     PREPARED.add(pid)
     PREPARING.add(pid)
     PREP_FAILED.discard(pid)
+    TRIES.pop(pid, None)
 
     def run():
         fresh = False
@@ -1353,6 +1435,165 @@ def save_assets(pid: str, files: list[tuple[str, bytes]]) -> None:
     write_json(folder / "index.json", rows)
 
 
+def figures_of(body: dict) -> dict[int, bytes] | None:
+    """등록·수정 때 받은 그림 [{n, data(PNG base64)}] → {n: 바이트}. figures가 없으면 None(수정이면 그대로 둔다). PNG만 받는다."""
+    rows = body.get("figures")
+    if rows is None:
+        return None
+    if not isinstance(rows, list) or len(rows) > MAX_FIGURES or not all(
+            isinstance(raw, dict) and type(raw.get("n")) is int and 1 <= raw["n"] <= MAX_FIGURES and isinstance(raw.get("data"), str) for raw in rows):
+        raise Refuse("그림 모양이 맞지 않아요.")
+    out = {}
+    for raw in rows:
+        data = raw["data"].partition(",")[2] if raw["data"].startswith("data:") else raw["data"]
+        try:
+            got = base64.b64decode(data, validate=True)
+        except ValueError:
+            raise Refuse(f"그림 {raw['n']}: 그림 파일을 읽지 못했어요.") from None
+        if not got.startswith(PNG) or len(got) > MAX_FILE:
+            raise Refuse(f"그림 {raw['n']}: 8MB까지의 PNG만 받아요.")
+        out[raw["n"]] = got
+    return out
+
+
+IMAGE_MAGIC = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF87a", "image/gif"), (b"GIF89a", "image/gif"))
+FETCH_SECONDS = 10  # 웹 그림 하나를 받는 데 쓰는 가장 긴 시간(연결·읽기 모두)
+FETCH_HOPS = 3  # 따라가는 넘겨주기(redirect) 수
+
+
+def image_type(data: bytes) -> str | None:
+    """앞 바이트로 본 그림 형식(png·jpeg·gif·webp). 그 밖은 None(SVG·HTML 등은 받지 않는다)."""
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return next((kind for magic, kind in IMAGE_MAGIC if data.startswith(magic)), None)
+
+
+EMBEDDED_V4 = tuple(ipaddress.ip_network(net) for net in ("::/96", "::ffff:0:0/96", "::ffff:0:0:0/96", "64:ff9b::/96"))  # IPv4를 담는 IPv6(호환·대응·변환·NAT64)
+
+
+def public_ip(ip: str) -> bool:
+    """인터넷의 주소인가(이 기기·사설망·링크 로컬·예약·멀티캐스트는 아니다). IPv4를 담은 IPv6는 담긴 IPv4로 본다(NAT64 망에서 내부 IPv4로 가는 길을 막는다).
+    옛 사이트 로컬(fec0::/10)과 이 망만의 NAT64(64:ff9b:1::/48)는 거절한다."""
+    found = ipaddress.ip_address(ip.split("%", 1)[0])
+    if found.version == 6:
+        if found.is_site_local or found in ipaddress.ip_network("64:ff9b:1::/48"):
+            return False
+        if any(found in net for net in EMBEDDED_V4):
+            found = ipaddress.IPv4Address(int(found) & 0xFFFFFFFF)
+    return found.is_global and not found.is_multicast
+
+
+def fetch_figure(body: dict) -> dict:
+    """붙여 넣은 웹 글의 그림 주소 하나를 받아 데이터 URL로 준다(저장하지 않는다). http·https만, 인터넷 주소만(넘겨주기마다 다시 본다),
+    고른 주소에 바로 붙는다(이름을 다시 풀어 다른 곳으로 가지 않게). 쿠키를 보내지 않는다. 8MB·넘겨주기 3번까지, 연결·머리글·본문을 합쳐 10초
+    (마감이 되면 감시 타이머가 연결을 끊는다: 조금씩 흘려 보내는 서버도 넘기지 못한다). 그림(png·jpeg·gif·webp)만."""
+    url = body.get("url")
+    if not isinstance(url, str) or len(url) > 4096:
+        raise Refuse("그림 주소 모양이 맞지 않아요.")
+    deadline = time.monotonic() + FETCH_SECONDS
+    for _ in range(FETCH_HOPS + 1):
+        if time.monotonic() >= deadline:
+            raise Refuse("그림을 받지 못했어요(시간을 넘겼어요).", 502, "fetch_failed")
+        part = urlsplit(url)
+        if part.scheme not in ("http", "https") or not part.hostname or part.username or part.password:
+            raise Refuse("http·https 주소의 그림만 받아요.")
+        try:
+            port = part.port or (443 if part.scheme == "https" else 80)
+            ips = list(dict.fromkeys(info[4][0] for info in socket.getaddrinfo(part.hostname, port, type=socket.SOCK_STREAM)))
+        except (OSError, ValueError, UnicodeError):
+            raise Refuse("그림 주소를 찾지 못했어요.", 502, "fetch_failed") from None
+        if not ips or not all(public_ip(ip) for ip in ips):
+            raise Refuse("이 기기나 내부망 주소의 그림은 받지 않아요.")
+        left = max(0.1, deadline - time.monotonic())
+        conn = (http.client.HTTPSConnection if part.scheme == "https" else http.client.HTTPConnection)(part.hostname, port, timeout=left)
+        late = threading.Event()
+        conn.connect = partial(pinned_connect, conn, ips, part.scheme == "https", late, deadline)  # 확인한 주소에 붙는다
+        timer = threading.Timer(left, cut_off, (conn, late))
+        timer.daemon = True
+        timer.start()
+        target = quote(part.path or "/", safe="/%:@!$&'()*+,;=-._~") + (f"?{quote(part.query, safe='=&%+:@!$()*,;/?-._~')}" if part.query else "")
+        try:
+            conn.request("GET", target, headers={"User-Agent": f"AlgoBlock/{updater.VERSION}", "Accept": "image/*"})
+            res = conn.getresponse()
+            if res.status in (301, 302, 303, 307, 308) and res.getheader("Location"):
+                url = urljoin(url, res.getheader("Location"))
+                continue
+            if res.status != 200:
+                raise Refuse(f"그림을 받지 못했어요(응답 {res.status}).", 502, "fetch_failed")
+            if int(res.getheader("Content-Length") or 0) > MAX_FILE:
+                raise Refuse("그림은 8MB까지 받아요.")
+            data = b""
+            while len(data) <= MAX_FILE and (chunk := res.read(65536)):
+                data += chunk
+            if late.is_set():  # 마감에 끊겨 받다 만 것이다
+                raise TimeoutError
+        except (OSError, http.client.HTTPException, ssl.SSLError, ValueError):  # ValueError: 숫자가 아닌 Content-Length 등
+            raise Refuse("그림을 받지 못했어요.", 502, "fetch_failed") from None
+        finally:
+            timer.cancel()
+            conn.close()
+        if len(data) > MAX_FILE:
+            raise Refuse("그림은 8MB까지 받아요.")
+        kind = image_type(data)
+        if kind is None:
+            raise Refuse("그림 파일이 아니에요(png·jpg·gif·webp만 받아요).")
+        return {"data": f"data:{kind};base64," + base64.b64encode(data).decode("ascii")}
+    raise Refuse("그림 주소가 너무 여러 번 넘겨져요.", 502, "fetch_failed")
+
+
+def pinned_connect(conn: http.client.HTTPConnection, ips: list[str], tls: bool, late: threading.Event, deadline: float) -> None:
+    """이름 대신 확인한 주소로 차례로 연결한다(https는 원래 이름으로 인증서를 본다). 주소마다 마감까지 남은 시간만 기다리고,
+    마감이 지났으면 다음 주소를 시도하지 않는다(먹통 주소를 여럿 넣어 마감을 넘기지 못하게)."""
+    for at, ip in enumerate(ips):
+        left = deadline - time.monotonic()
+        if late.is_set() or left <= 0:
+            raise TimeoutError
+        try:
+            sock = socket.create_connection((ip, conn.port), left)
+            break
+        except OSError:
+            if at == len(ips) - 1:
+                raise
+    conn.raw = conn.sock = sock  # 마감 타이머가 끊을 소켓(응답이 연결을 넘겨받으면 conn.sock은 None이 된다). close()도 닫을 수 있게 바로 둔다
+    if tls:  # 감싸면 원래 소켓은 떼어진다: 감싼 소켓을 끊을 소켓으로 두고, 그다음에 인증서를 주고받는다(그 사이 마감이 와도 끊긴다)
+        conn.raw = conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=conn.host, do_handshake_on_connect=False)
+    if late.is_set():
+        raise TimeoutError
+    if tls:
+        conn.sock.do_handshake()
+
+
+def cut_off(conn: http.client.HTTPConnection, late: threading.Event) -> None:
+    """그림 받기의 마감: 연결을 끊어 읽던 것을 멈춘다."""
+    late.set()
+    try:
+        if getattr(conn, "raw", None) is not None:
+            socket.socket.shutdown(conn.raw, socket.SHUT_RDWR)  # TLS 소켓이어도 TLS 닫기 인사 없이 연결 자체를 끊는다
+    except OSError:
+        pass
+
+
+def save_figures(pid: str, figures: dict[int, bytes]) -> None:
+    """그림을 통째로 바꾼다."""
+    shutil.rmtree(FIGURES / pid, ignore_errors=True)
+    if figures:
+        (FIGURES / pid).mkdir(parents=True)
+        for n, data in figures.items():
+            (FIGURES / pid / f"{n}.png").write_bytes(data)
+
+
+def clip(text, most: int = 300) -> str:
+    """화면에 보일 만큼만(길면 앞부분과 전체 글자 수)."""
+    text = str(text)
+    return text if len(text) <= most else f"{text[:most]}… ({len(text):,}자)"
+
+
+def figure_list(pid: str) -> list[int]:
+    """보관한 그림 번호들(문제 글의 그림 줄 가운데 그릴 수 있는 것)."""
+    folder = FIGURES / pid
+    return sorted(int(path.stem) for path in folder.glob("*.png") if path.stem.isdigit()) if OWN_ID.fullmatch(pid) and folder.is_dir() else []
+
+
 def assets(pid: str) -> list[dict]:
     return read_json(ASSETS / pid / "index.json", []) if OWN_ID.fullmatch(pid) else []
 
@@ -1401,15 +1642,16 @@ def read_files(body: dict) -> dict:
     files = files_of(body)
     try:
         done = read_pages(text, files)
-        doubts = read_doubts(done["body"], mode) + ocr_doubts(done)
+        doubts = read_doubts(done["body"], mode) + ocr_doubts(done) + list(done.get("table_doubts") or [])
         page = doubt_page(doubts, done) if doubts and done["used_ocr"] is not True else None  # AI가 연결되지 않았으면 다시 읽을 수 없다
         if page is not None:
             try:
                 reread(done, page)  # 글자 읽기 결과(ocr_text)는 같은 이미지라 그대로 다시 견준다
             except (IngestError, LlmNotConfigured):  # 다시 읽기에 실패하면 처음 읽은 글 그대로(어긋난 곳은 그대로 알린다)
                 pass
-            doubts = read_doubts(done["body"], mode) + ocr_doubts(done)
-        return {"text": done["body"], "ocr": done["used_ocr"], "doubts": [{key: value for key, value in d.items() if key != "page"} for d in doubts]}
+            doubts = read_doubts(done["body"], mode) + ocr_doubts(done) + list(done.get("table_doubts") or [])
+        figures = done.get("figures") or []  # [{n, page(올린 이미지 차례, 0부터), box: [x0, y0, x1, y1](0~1000)}]: 화면이 원본에서 잘라 등록 때 보낸다
+        return {"text": done["body"], "ocr": done["used_ocr"], "doubts": [{key: value for key, value in d.items() if key != "page"} for d in doubts], **({"figures": figures} if figures else {})}
     except IngestError as exc:
         raise Refuse(str(exc)) from None
     except LlmNotConfigured:
@@ -1438,7 +1680,7 @@ def title_at(lines: list[str]) -> int | None:
     """제목 줄(0부터): 구역 머리를 건너뛴 첫 줄이 마크다운 제목(#)이거나 40자 이하이고 문장이 아니면 그 줄, 아니면 None."""
     for n, line in enumerate(lines):
         text = line.strip()
-        if text and not section_of(text):
+        if text and not section_of(text) and not FIG_LINE.search(text):  # 그림 줄은 제목이 아니다
             return n if re.match(r"#{1,6}\s", text) or (len(text) <= 40 and not re.search(r"[.?]$|(입니다|합니다|주어집니다)$", text)) else None
     return None
 
@@ -1492,6 +1734,7 @@ def detect(body: dict) -> dict:
         kinds[title] = "title"
     for a, b in told["noise"]:
         kinds[a - 1:b] = ["noise"] * (b - a + 1)
+    kinds = ["" if kind == "noise" and FIG_LINE.search(line) else kind for line, kind in zip(raw, kinds)]  # 그림 줄은 문제 글이다
     out = detected(raw, lines, rule, kinds, title, mode, told)
     for key in TOUCHED.keys() & set(touched):
         for field in TOUCHED[key]:
@@ -1540,7 +1783,7 @@ def register(body: dict, once: bool = False) -> dict:
     elif not isinstance(language, str) or language not in check_judge().LANGUAGES:
         raise Refuse("고를 수 없는 언어예요.", field="language")
     theme, level = chosen_theme(body), chosen_level(body)
-    files = kept_files(body)
+    files, figures = kept_files(body), figures_of(body)
     if once and not body.get("again"):
         same = next((raw for raw in read_json(PROBLEMS_FILE, []) if isinstance(raw, dict) and str(raw.get("text", "")).split() == text.split()), None)
         if same is not None:
@@ -1555,6 +1798,7 @@ def register(body: dict, once: bool = False) -> dict:
     with FILE_LOCK_ROWS:
         write_json(PROBLEMS_FILE, [*read_json(PROBLEMS_FILE, []), row])
     save_assets(pid, files or [])
+    save_figures(pid, figures or {})
     reload_problems()
     prepare_later(pid)
     return {"id": pid}
@@ -1566,12 +1810,12 @@ def edit(body: dict) -> dict:
     - 케이스만 바뀜(답 비교 표시 float_output·many_answers가 바뀐 것도): 풀이 가이드의 정답 코드를 새 케이스로 채점한다(모델 0회). 통과하면 그대로 두고, 아니면 가이드·계획만 지우고 뼈대는 남겨 다시 준비한다.
     - 글이 바뀜: 풀이 가이드·계획·대화·블록 진행·디버그 상태·문항 뼈대를 지우고 새 글로 다시 준비한다.
     제출 기록과 내가 쓴 코드는 남긴다. 언어는 여기서 바꾸지 않는다(코드 화면의 언어 바꾸기).
-    files가 오면 원본을 통째로 바꾸고, 안 오면 그대로 둔다. 푸는 방식은 바꾸지 않는다(보내도 등록한 방식으로 검사한다. 방식이 바뀌면 케이스와 코드가 모두 달라진다)."""
+    files가 오면 원본을 통째로 바꾸고, 안 오면 그대로 둔다(figures도 같다). 푸는 방식은 바꾸지 않는다(보내도 등록한 방식으로 검사한다. 방식이 바뀌면 케이스와 코드가 모두 달라진다)."""
     found = own(body)
     pid = found.id
     title, text, cases = checked(body, found.mode)
     theme, level = chosen_theme(body), chosen_level(body)
-    files = kept_files(body)
+    files, figures = kept_files(body), figures_of(body)
     redo = False
     with LOCKS[pid], FILE_LOCK_ROWS:
         rows = read_json(PROBLEMS_FILE, [])
@@ -1625,6 +1869,8 @@ def edit(body: dict) -> dict:
             t.store.put_problem(pid, ctx.language if ctx else (row["language"] if row["language"] in check_judge().LANGUAGES else "python"), text, direct_code=ctx.direct_code if ctx else "", title=title)
         if files is not None:
             save_assets(pid, files)
+        if figures is not None:
+            save_figures(pid, figures)
     if text_changed or redo:
         prepare_later(pid)
     return {"id": pid}
@@ -1658,6 +1904,7 @@ def delete(body: dict) -> dict:
         for path in (BLOCKS_FILE, OWN_FILE, CODES_FILE, CHECKPOINTS_FILE, TOUCHED_FILE, HINTS_FILE, WAY_FILE):
             write_json(path, {key: value for key, value in read_json(path, {}).items() if key != pid})
         shutil.rmtree(ASSETS / pid, ignore_errors=True)
+        shutil.rmtree(FIGURES / pid, ignore_errors=True)
         shutil.rmtree(LARGE / pid, ignore_errors=True)
         forget_kept(pid)
         LANG.pop(pid, None)
@@ -2374,6 +2621,9 @@ def state_body(t, p, body: dict) -> dict:
     examples = row["examples"] if row else [{"input": case["input"], "expected": case["expected"], "note": ""} for case in p.cases if case.get("kind", "example") == "example"]
     # 내가 등록한 문제는 수정 화면이 숨긴 케이스까지 값을 보여 준다(내가 넣은 것이다). 문제 화면은 examples만 쓴다
     mine = {} if p.sample else {"own_cases": [{"input": case["input"], "expected": case["expected"], "hidden": case.get("kind", "example") != "example"} for case in p.cases if not case.get("made")],
+                                "made_cases": [{"tag": case.get("tag") or "", "input": clip(case["input"]), "expected": clip(case["expected"])}
+                                               for case in p.cases if case.get("made") and case.get("kind") != "efficiency"],  # 대조로 만든 숨은 테스트(수정 화면에서 읽기만)
+                                "made_large": sum(bool(case.get("made")) and case.get("kind") == "efficiency" for case in p.cases),
                                 **{key: getattr(p, key, False) is True for key in (*ANSWER_FLAGS, "hold")}}  # hold: 문제 글로 보이지 않아 뒤 준비를 미뤘다
     return {"problem": {"id": pid, "title": p.title, "language": ctx.language, "text": p.text, "sample": p.sample, "builtin": p.builtin, "mode": p.mode,
                         "theme": p.theme, "theme_name": p.theme_name or (theme_name(planned) if planned else ""), "level": p.level, **labels_of(t, p, ctx.language),
@@ -2384,8 +2634,8 @@ def state_body(t, p, body: dict) -> dict:
                                   "passed_now": passed_now,
                                   "unaided_open": unaided_open(p, problem_subs(t, pid), study, talked, passed_now)},
                         "code": ctx.direct_code or "", "passed": passed, "submitted": total,
-                        "tools": tools(), "preparing": pid in PREPARING, "checking": pid in CHECKING, "better": better_of(p, ctx.language) is not None,
-                        "prepare_failed": pid in PREP_FAILED and ctx.plan is None, "assets": assets(pid), "checkpoint_at": (checkpoint(pid, ctx.language) or {}).get("at"), **mine},
+                        "tools": tools(), "preparing": pid in PREPARING, "checking": pid in CHECKING, "tries": list(TRIES.get(pid, [])), "better": better_of(p, ctx.language) is not None,
+                        "prepare_failed": pid in PREP_FAILED and ctx.plan is None, "assets": assets(pid), "figures": figure_list(pid), "checkpoint_at": (checkpoint(pid, ctx.language) or {}).get("at"), **mine},
             "session": t.session(pid, body.get("mode")).body, "blocks": read_json(BLOCKS_FILE, {}).get(pid, {}), "own_way": pid in read_json(OWN_FILE, {}),
             "way": way_of(t, pid), "has_feedback": t.store.get_feedback(pid) is not None, "block_facts": block_facts(ctx, p, body.get("mode"))}
 
@@ -2773,6 +3023,8 @@ def handle(path: str, body: dict) -> tuple[int, dict]:
         return 200, delete(body)
     if path == "/api/problems/read":  # 올린 파일에서 글 읽기(등록 전에 사용자가 확인하고 고친다)
         return 200, read_files(body)
+    if path == "/api/figures/fetch":  # 붙여 넣은 웹 글의 그림 하나 받기(저장하지 않는다)
+        return 200, fetch_figure(body)
     if path == "/api/problems/cases":  # 문제 글의 입출력 예 표(함수 방식)나 예제 입력·출력 구역(mode: program)에서 케이스 찾기(모델 0회)
         if not isinstance(body.get("text"), str):
             raise Refuse("문제 글은 글이어야 해요.", field="text")
@@ -2891,7 +3143,7 @@ def handle(path: str, body: dict) -> tuple[int, dict]:
     p = problem(body)
     pid = p.id
     if path == "/api/prep":  # 준비 중 폴링: 준비·대조 표시만 돌려준다(전체 상태는 값이 바뀔 때만 화면이 다시 받는다)
-        return 200, {"id": pid, "preparing": pid in PREPARING, "checking": pid in CHECKING}
+        return 200, {"id": pid, "preparing": pid in PREPARING, "checking": pid in CHECKING, "tries": list(TRIES.get(pid, []))}
     with tutor() as t:
         if t.store.load(pid) is None:  # 기본 문제는 처음 열 때 엔진 저장소에 넣는다(마지막으로 고른 언어로)
             t.store.put_problem(pid, first_language(p), p.text, title=p.title)
@@ -3114,6 +3366,9 @@ class Handler(BaseHTTPRequestHandler):
             file = row and ASSETS / found[1] / f"{row['n']:02d}.{row['type']}"
             if file and file.is_file():
                 return self._send(200, file.read_bytes(), ASSET_TYPES[row["type"]], {"X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"})
+        found = re.fullmatch(r"/figure/([^/]+)/(\d{1,3})", path)  # 문제 글의 그림
+        if found and OWN_ID.fullmatch(found[1]) and (FIGURES / found[1] / f"{int(found[2])}.png").is_file():
+            return self._send(200, (FIGURES / found[1] / f"{int(found[2])}.png").read_bytes(), "image/png", {"X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"})
         return self._send(404, {"detail": {"code": "not_found", "message": "찾지 못했어요."}})
 
     def _refused(self) -> tuple[int, str, str] | None:

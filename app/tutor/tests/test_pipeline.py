@@ -3,6 +3,7 @@
 import json
 import unittest
 from dataclasses import replace
+from pathlib import Path
 
 from . import fakes
 from ..common.talk_prompts import CONCEPT_FIRST
@@ -1463,6 +1464,68 @@ class HonestCheckTest(unittest.TestCase):
                 got = solve({"ctx": ctx, "strategy": "fresh"}, {"configurable": {"check": lambda pid, code, quick=False: seen.append(code) or {"status": "passed"}}})
             self.assertEqual(((got["solution"].code, got["solution"].verified), len(seen)), (want, runs))
             self.assertIn(starter, fakes.prompt(fake, "plan.solve"))
+
+    def test_guide_and_cross_check_see_the_figures(self):
+        """문제 글의 그림(서버가 준 PNG 경로)을 풀이·단순 풀이·생성기 모델에 글의 차례로 붙이고 붙인 그림 번호를 알린다. 읽지 못한 파일은 뺀다(번호도). 그림이 없으면 알리지 않는다.
+        답이 잘려 한 급 올려 다시 풀 때도 같은 그림을 붙인다."""
+        import tempfile
+        from types import SimpleNamespace
+
+        from ..llm import FakeLlm, use_llm
+        from ..plan.nodes import solve
+
+        folder = Path(tempfile.mkdtemp())
+        (folder / "1.png").write_bytes(b"\x89PNG-1")
+        (folder / "2.png").write_bytes(b"\x89PNG-2")
+        reply = {"clues": [], "approach": "센다.", "steps": ["센다"], "code": CPP_CODE}
+        same = SimpleNamespace(mode=lambda pid: "function", run=lambda *a: {"status": "same"}, done=lambda pid, verdict: None)
+        config = {"configurable": {"check": lambda pid, code, quick=False: {"status": "passed"}, "cross": same}}
+        for figures, images in (([str(folder / "2.png"), str(folder / "없음.png"), str(folder / "1.png")], [b"\x89PNG-2", b"\x89PNG-1"]), ([], [])):
+            fake = FakeLlm({"plan.solve": [reply], "plan.brute": [{"code": "x"}], "plan.cases": [{"code": "x"}]})
+            with use_llm(fake):
+                solve({"ctx": fakes.context(problem_text=fakes.CPP_PROBLEM, language="cpp", figures=figures), "strategy": "fresh"}, config)
+            self.assertEqual([(c["task"], list(c["images"] or [])) for c in fake.calls], [(task, images) for task in ("plan.solve", "plan.brute", "plan.cases")])
+            for task in ("plan.solve", "plan.brute", "plan.cases"):
+                self.assertEqual("붙인 차례: 그림 2, 그림 1." in fakes.prompt(fake, task), bool(figures), task)
+                self.assertEqual("붙인 차례" in fakes.prompt(fake, task), bool(figures), task)
+        fake = FakeLlm({"plan.solve": [LlmFailed("모델이 답을 끝내지 못했습니다."), reply]})
+        with use_llm(fake):
+            solve({"ctx": fakes.context(problem_text=fakes.CPP_PROBLEM, language="cpp", figures=[str(folder / "1.png")]), "strategy": "fresh"},
+                  {"configurable": {"check": lambda pid, code, quick=False: {"status": "passed"}}})
+        self.assertEqual([list(c["images"]) for c in fake.calls], [[b"\x89PNG-1"]] * 2)
+
+    def test_guide_climbs_when_the_answer_does_not_finish(self):
+        """풀이 호출이 답을 끝내지 못했거나 시간을 넘기면(어려운 문제) 한 급 올려 다시 푼다. 큰 급에서 실패하거나 다른 실패면 가이드 없이 간다."""
+        from unittest import mock
+
+        from ..llm import FakeLlm, themes, use_llm
+        from ..plan.nodes import solve
+
+        reply = {"clues": [], "approach": "센다.", "steps": ["센다"], "code": CPP_CODE}
+        ctx = fakes.context(problem_text=fakes.CPP_PROBLEM, language="cpp")
+        check = {"configurable": {"check": lambda pid, code, quick=False: {"status": "passed"}}}
+        fake = FakeLlm({"plan.solve": [LlmFailed("모델이 답을 끝내지 못했습니다."), LlmTimeout("480초를 넘겼습니다."), reply]})
+        with use_llm(fake):
+            got = solve({"ctx": ctx, "strategy": "fresh"}, check)
+        self.assertEqual((got["solution"].code, got["solution"].verified), (CPP_CODE, True))
+        self.assertEqual([c["params"]["model"] for c in fake.calls], [themes.model_of("small"), themes.model_of("middle"), themes.model_of("large")])
+        for first, scripts in (("large", [LlmFailed("모델이 답을 끝내지 못했습니다."), reply]), ("small", [LlmFailed("모양이 맞지 않습니다."), reply])):
+            fake = FakeLlm({"plan.solve": scripts})
+            with use_llm(fake), mock.patch.object(themes, "chosen", lambda stage: (first, "")):
+                self.assertEqual(solve({"ctx": ctx, "strategy": "fresh"}, check), {}, first)
+            self.assertEqual(len(fake.calls), 1, first)
+        # 앞서 얻은 풀이(예시를 넘지 못한 것)는 뒤 호출이 잘리거나 다른 실패로 끝나도 버리지 않는다(시도를 다 쓴 것과 같다). 사용자 방법 따르기면 지금 계획을 지킨다
+        failed = {"configurable": {"check": lambda pid, code, quick=False: {"status": "failed", "cases": []}}}
+        cut = LlmFailed("모델이 답을 끝내지 못했습니다.")
+        for scripts, calls in (([reply, cut, cut], 3), ([reply, LlmFailed("모양이 맞지 않습니다.")], 2)):
+            fake = FakeLlm({"plan.solve": scripts})
+            with use_llm(fake):
+                got = solve({"ctx": ctx, "strategy": "fresh"}, failed)
+            self.assertEqual(((got["solution"].code, got["solution"].verified), len(fake.calls)), ((CPP_CODE, False), calls), scripts)
+        fake = FakeLlm({"plan.solve": [{**reply, "followed": True}, cut, cut]})
+        with use_llm(fake):
+            got = solve({"ctx": replace(ctx, solution=Solution("센다.", ["센다"], CPP_CODE, True)), "strategy": "follow", "follow": "두 번 센다"}, failed)
+        self.assertEqual((got, len(fake.calls)), ({"replanned": "rejected", "result": None}, 3))
 
     def test_guide_sets_tags_and_level(self):
         """뼈대의 태그·단계는 정석 가이드가 코드로 정한 것으로 바꾼다(글의 분류 표시에 끌리지 않게). 둘은 모양을 따지지 않고 받아 쓸 수 있는 값만 쓰고

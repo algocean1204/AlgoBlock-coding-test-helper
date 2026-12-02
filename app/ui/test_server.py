@@ -2255,18 +2255,18 @@ def two_step_checking_state() -> None:
             assert in_prepare.wait(10)
             body = call("/api/state", id=pid)[1]["problem"]
             assert body["preparing"] and not body.get("checking"), body
-            assert call("/api/prep", id=pid) == (200, {"id": pid, "preparing": True, "checking": False})
+            assert call("/api/prep", id=pid) == (200, {"id": pid, "preparing": True, "checking": False, "tries": []})
             release.set()
             assert in_recheck.wait(10)
             body = call("/api/state", id=pid)[1]["problem"]
             assert body.get("checking") is True and not body["preparing"], body
-            assert call("/api/prep", id=pid)[1] == {"id": pid, "preparing": False, "checking": True}
+            assert call("/api/prep", id=pid)[1] == {"id": pid, "preparing": False, "checking": True, "tries": []}
             release_check.set()
             quiet(pid, in_recheck)
             body = call("/api/state", id=pid)[1]["problem"]
             assert not body.get("checking") and not body["preparing"], body
             prep = call("/api/prep", id=pid)[1]
-            assert prep == {"id": pid, "preparing": False, "checking": False} and len(json.dumps(prep)) < 1024
+            assert prep == {"id": pid, "preparing": False, "checking": False, "tries": []} and len(json.dumps(prep)) < 1024
             try:
                 call("/api/prep", id="no-such-problem")
                 raise AssertionError("없는 문제의 준비 표시를 돌려줬다")
@@ -3286,6 +3286,280 @@ def upload() -> None:
     httpd.server_close()
 
 
+def figure_store() -> None:
+    """그림: 읽기가 그림 자리를 주고, 등록·수정 때 받은 PNG만 문제마다 보관해 /figure/<id>/<n>로 준다. 수정에서 안 보내면 그대로, 지우면 없다.
+    감지(모델)가 그림 줄을 문제 밖으로 짚어도 그림 줄은 남긴다."""
+    import threading
+    from http.client import HTTPConnection
+
+    from tutor.ingest import ocr as ocr_tool
+
+    reply = {"readable": True, "text": "두 수 a, b의 합을 return 하도록 solution 함수를 완성하세요.\n[[FIGURE]]\n그림처럼 더합니다.", "figures": [{"x0": 10, "y0": 20, "x1": 500, "y1": 600}]}
+    with use_llm(FakeLlm({"ingest.transcribe": [reply, reply]})), patch.object(ocr_tool, "run_ocr", return_value=""):
+        got = call("/api/problems/read", files=[{"name": "p.png", "data": b64(b"\x89PNG")}])[1]
+    assert "\n![그림 1](fig:1)\n" in got["text"] and got["figures"] == [{"n": 1, "page": 0, "box": [10, 20, 500, 600]}], got
+
+    png = b"\x89PNG\r\n\x1a\nfigure"
+    for figures, words in (([{"n": 1, "data": b64(b"GIF89a")}], "PNG만 받아요"), ([{"n": 0, "data": b64(png)}], "모양"), ([{"n": "1", "data": b64(png)}], "모양"),
+                           ([{"n": 1, "data": "%%%"}], "읽지 못했어요"), ([{"n": 1, "data": b64(png)}] * (server.MAX_FIGURES + 1), "모양"), ({"n": 1}, "모양")):
+        assert words in refuses("/api/problems/new", **GOOD, figures=figures), words
+    pid = call("/api/problems/new", **GOOD, figures=[{"n": 1, "data": "data:image/png;base64," + b64(png)}, {"n": 2, "data": b64(png + b"2")}])[1]["id"]
+    assert sorted(path.name for path in (server.FIGURES / pid).iterdir()) == ["1.png", "2.png"]
+    assert call("/api/state", id=pid)[1]["problem"]["figures"] == [1, 2] and call("/api/state", id=PID)[1]["problem"]["figures"] == []  # 화면은 보관한 그림만 그린다
+
+    httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    def get(path: str, host: str = "127.0.0.1"):
+        conn = HTTPConnection("127.0.0.1", httpd.server_port, timeout=60)
+        conn.request("GET", path, headers={"Host": host})
+        res = conn.getresponse()
+        out = res.status, dict(res.getheaders()), res.read()
+        conn.close()
+        return out
+
+    status, headers, data = get(f"/figure/{pid}/2")
+    assert (status, data, headers["Content-Type"], headers["X-Content-Type-Options"]) == (200, png + b"2", "image/png", "nosniff")
+    assert get(f"/figure/{pid}/01")[2] == png  # 앞의 0은 같은 번호
+    for path in (f"/figure/{pid}/3", f"/figure/{pid}/../{pid}/1", f"/figure/{PID}/1", f"/figure/{pid}/1.png", f"/figure/{pid}", f"/figure/{pid}/1000"):
+        assert get(path)[0] == 404, path
+    assert get(f"/figure/{pid}/1", host="evil.example")[0] == 403
+    call("/api/problems/edit", id=pid, **{**GOOD, "title": "제목만"})
+    assert get(f"/figure/{pid}/2")[0] == 200  # 안 보내면 그대로
+    call("/api/problems/edit", id=pid, **GOOD, figures=[{"n": 3, "data": b64(png)}])
+    assert (get(f"/figure/{pid}/2")[0], get(f"/figure/{pid}/3")[0]) == (404, 200)  # 보내면 통째로 바꾼다
+    call("/api/problems/delete", id=pid)
+    assert get(f"/figure/{pid}/3")[0] == 404 and not (server.FIGURES / pid).exists()
+    httpd.shutdown()
+    httpd.server_close()
+
+    text = "\n".join(["두 수의 합", "", "두 수 a, b의 합을 return 하도록 solution 함수를 완성하세요.", "![그림 1](fig:1)", "광고: 지금 가입하세요",
+                      "", "제한사항", "- a, b는 1 이상 100 이하입니다.", "", "| a | b | result |", "|---|---|---|", "| 1 | 2 | 3 |"])
+    out, _ = with_model(text, outline(title=1, noise=[[4, 5]]))
+    assert (out["kinds"][3], out["kinds"][4]) == ("", "noise"), out["kinds"]  # 짚은 구간 [4, 5] 가운데 그림 줄(4)만 남는다
+    assert detect("## 문제 설명\n![그림 1](fig:1)\n격자", fast=True)["title"] == "격자"  # 그림 줄은 제목이 아니다
+
+
+def figure_fetch() -> None:
+    """붙여 넣은 웹 글의 그림 받기: http·https의 인터넷 주소만(넘겨주기도 다시 본다), 그림 형식만, 8MB·시간·넘겨주기 수 상한. 쿠키를 보내지 않는다."""
+    import socket
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as Serve
+
+    for url, words in (("ftp://example.com/a.png", "http·https"), ("file:///etc/passwd", "http·https"), ("javascript:alert(1)", "http·https"), (3, "모양"),
+                       ("http://user:pw@example.com/a.png", "http·https"), ("http://127.0.0.1/a.png", "내부망"), ("http://localhost/a.png", "내부망"),
+                       ("http://10.1.2.3/a.png", "내부망"), ("http://192.168.0.1/a.png", "내부망"), ("http://169.254.169.254/latest", "내부망"),
+                       ("http://[::1]/a.png", "내부망"), ("http://[::ffff:127.0.0.1]/a.png", "내부망"), ("http://0.0.0.0/a.png", "내부망"),
+                       ("http://203.0.113.9/a.png", "내부망"), ("http://" + "a" * 5000, "모양")):
+        assert words in refuses("/api/figures/fetch", url=url), url
+    png, seen = b"\x89PNG\r\n\x1a\n" + b"0" * 30, []
+
+    class Site(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append(dict(self.headers))
+            if self.path in ("/drip", "/slowhead", "/stream", "/badlen"):  # 조금씩 흘리는 서버, 머리글을 늦게 주는 서버, 길이 없이 8MB를 넘기는 서버, 숫자가 아닌 길이
+                self.wfile.write(b"HTTP/1.0 200 OK\r\n")
+                if self.path == "/slowhead":
+                    time.sleep(3)
+                self.wfile.write(b"Content-Length: abc\r\n\r\n" if self.path == "/badlen" else b"Content-Length: 1000\r\n\r\n" if self.path == "/drip" else b"\r\n")
+                if self.path == "/drip":
+                    for _ in range(20):
+                        self.wfile.write(png[:1])
+                        self.wfile.flush()
+                        time.sleep(0.2)
+                if self.path == "/stream":
+                    for _ in range(9):
+                        self.wfile.write(b"\x89PNG\r\n\x1a\n" + b"0" * (1024 * 1024))
+                return
+            if self.path.startswith("/slow"):
+                time.sleep(1.5)
+            go = {"/hop": "/a.png", "/out": "http://10.0.0.1/a.png", "/loop": "/loop"}.get(self.path)
+            body = {"/a.png": png, "/%EA%B7%B8%EB%A6%BC.png": png, "/a.gif": b"GIF89a" + b"0" * 10, "/page": b"<html>", "/svg": b"<svg onload=alert(1)>",
+                    "/big": b"\x89PNG\r\n\x1a\n" + b"0" * server.MAX_FILE, "/slow": png}.get(self.path)
+            self.send_response(302 if go else 200 if body is not None else 404)
+            if go:
+                self.send_header("Location", go)
+            self.send_header("Content-Length", str(len(body or b"")))
+            self.end_headers()
+            self.wfile.write(body or b"")
+
+    site = Serve(("127.0.0.1", 0), Site)
+    site.handle_error = lambda *args: None  # 8MB를 넘는 응답은 받는 쪽이 먼저 끊는다
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    at = f"http://127.0.0.1:{site.server_port}"
+    with patch.object(server, "public_ip", lambda ip: ip == "127.0.0.1"), patch.object(server, "FETCH_SECONDS", 1):
+        assert call("/api/figures/fetch", url=f"{at}/a.png")[1] == {"data": "data:image/png;base64," + b64(png)}
+        assert call("/api/figures/fetch", url=f"{at}/hop")[1]["data"].startswith("data:image/png;base64,")  # 넘겨주기를 따라간다
+        assert call("/api/figures/fetch", url=f"{at}/a.gif")[1]["data"].startswith("data:image/gif;base64,")
+        assert "Cookie" not in seen[0] and "Referer" not in seen[0] and seen[0]["User-Agent"].startswith("AlgoBlock/") and seen[0]["Accept"] == "image/*", seen[0]
+        assert call("/api/figures/fetch", url=f"{at}/그림.png")[1]["data"].startswith("data:image/png")  # 한글 경로는 퍼센트로 바꿔 보낸다
+        for path, status, words in (("/out", 400, "내부망"), ("/loop", 502, "너무 여러 번"), ("/page", 400, "그림 파일이 아니에요"), ("/svg", 400, "그림 파일이 아니에요"),
+                                    ("/big", 400, "8MB"), ("/stream", 400, "8MB"), ("/none", 502, "응답 404"), ("/slow", 502, "받지 못했어요"),
+                                    ("/drip", 502, "받지 못했어요"), ("/slowhead", 502, "받지 못했어요"), ("/badlen", 502, "받지 못했어요")):
+            began = time.monotonic()
+            try:
+                call("/api/figures/fetch", url=at + path)
+                raise AssertionError(f"{path}: 거절해야 한다")
+            except server.Refuse as exc:
+                assert exc.status == status and words in str(exc), (path, exc.status, str(exc))
+            assert time.monotonic() - began < 2.5, (path, time.monotonic() - began)  # 연결·머리글·본문을 합친 마감(1초)을 지킨다
+        # 확인한 주소에 바로 붙는다: 이 시험에서만 풀리는 이름(pin.test)은 연결할 때 다시 풀면 실패한다
+        real, asked = socket.getaddrinfo, []
+
+        def once(host, *args, **kwargs):  # pin.test는 한 번만 풀린다(두 번째부터는 없는 이름): 연결할 때 이름을 다시 풀면 실패한다
+            if host != "pin.test":
+                return real(host, *args, **kwargs)
+            asked.append(host)
+            if len(asked) > 1:
+                raise socket.gaierror("다시 풀었다")
+            return real("127.0.0.1", *args, **kwargs)
+
+        with patch.object(socket, "getaddrinfo", once):
+            assert call("/api/figures/fetch", url=f"http://pin.test:{site.server_port}/a.png")[1]["data"].startswith("data:image/png")
+        assert asked == ["pin.test"] and seen[-1]["Host"] == f"pin.test:{site.server_port}", (asked, seen[-1])
+        # 이름이 여러 주소로 풀리고 앞 주소가 먹통이어도 마감(1초)을 넘기지 않는다: 뒤 주소의 흘리는 서버, 먹통 주소 다섯
+        deads, connect = [f"198.51.100.{n}" for n in range(7, 12)], socket.create_connection
+        dead = deads[0]
+
+        def slow_connect(address, timeout=None, *args, **kwargs):
+            if address[0] in deads:
+                time.sleep(timeout or 0)
+                raise TimeoutError
+            return connect(address, timeout, *args, **kwargs)
+
+        def many(host, port, *args, **kwargs):
+            ips = {"mixed.test": [dead, "127.0.0.1"], "dead.test": deads, "tls.test": ["127.0.0.1"]}.get(host)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port)) for ip in ips] if ips else real(host, port, *args, **kwargs)
+
+        with patch.object(server, "public_ip", lambda ip: ip == "127.0.0.1" or ip in deads), patch.object(socket, "getaddrinfo", many), patch.object(socket, "create_connection", slow_connect):
+            for url in (f"http://mixed.test:{site.server_port}/drip", f"http://dead.test:{site.server_port}/a.png"):
+                began = time.monotonic()
+                try:
+                    call("/api/figures/fetch", url=url)
+                    raise AssertionError(f"{url}: 거절해야 한다")
+                except server.Refuse as exc:
+                    assert exc.status == 502, (url, str(exc))
+                assert time.monotonic() - began < 2.5, (url, time.monotonic() - began)
+        # https: 인증서를 주고받은 뒤 머리글·본문을 조금씩 흘리는 서버도 마감에 끊는다(TLS 소켓은 원래 소켓을 떼어 가므로 감싼 소켓을 끊어야 한다).
+        # 시험 때만 하루짜리 자체 서명 인증서를 만든다(저장소에 두지 않는다). openssl이 없으면 건너뛴다
+        openssl, keys = shutil.which("openssl"), Path(tempfile.mkdtemp(prefix="algoblock-tls-"))
+        made = openssl is not None and subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(keys / "k.pem"), "-out", str(keys / "c.pem"),
+                                                       "-days", "1", "-subj", "/CN=tls.test", "-addext", "subjectAltName=DNS:tls.test"], capture_output=True).returncode == 0
+        if not made:
+            shutil.rmtree(keys, ignore_errors=True)
+            print("openssl로 시험 인증서를 만들지 못해 https 그림 받기 시험은 건너뜀")
+        else:
+            import ssl
+            secure = Serve(("127.0.0.1", 0), Site)
+            secure.handle_error = lambda *args: None
+            side = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            side.load_cert_chain(keys / "c.pem", keys / "k.pem")
+            secure.socket = side.wrap_socket(secure.socket, server_side=True)
+            threading.Thread(target=secure.serve_forever, daemon=True).start()
+            trusted = ssl.create_default_context(cafile=str(keys / "c.pem"))
+            with patch.object(ssl, "create_default_context", lambda *args, **kwargs: trusted), patch.object(socket, "getaddrinfo", many):
+                assert call("/api/figures/fetch", url=f"https://tls.test:{secure.server_port}/a.png")[1]["data"].startswith("data:image/png")
+                for path in ("/drip", "/slowhead"):
+                    began = time.monotonic()
+                    try:
+                        call("/api/figures/fetch", url=f"https://tls.test:{secure.server_port}{path}")
+                        raise AssertionError(f"https {path}: 거절해야 한다")
+                    except server.Refuse as exc:
+                        assert exc.status == 502, (path, str(exc))
+                    assert time.monotonic() - began < 2.5, ("https", path, time.monotonic() - began)
+            secure.shutdown()
+            secure.server_close()
+            shutil.rmtree(keys, ignore_errors=True)
+    site.shutdown()
+    site.server_close()
+    assert server.public_ip("8.8.8.8") and server.public_ip("2001:4860:4860::8888") and not server.public_ip("100.64.0.1") and not server.public_ip("fe80::1%en0")
+    for ip in ("::127.0.0.1", "::ffff:10.0.0.1", "::ffff:0:7f00:1", "64:ff9b::a00:1", "64:ff9b::7f00:1", "64:ff9b:1::1", "fec0::1", "::", "::1"):  # IPv4를 담은 IPv6는 담긴 주소로 본다
+        assert not server.public_ip(ip), ip
+    assert server.public_ip("64:ff9b::808:808")  # NAT64로 담은 인터넷 주소는 받는다
+
+
+def example_reread() -> None:
+    """정석 풀이가 예시를 끝내 통과하지 못하면(examples_failed) 원본 이미지에서 표만 다시 읽어 지금 예시와 견주고, 다른 예시를 확인이 필요한 곳에 더한다.
+    예시는 바꾸지 않는다. 같으면 그렇다고 한 줄. 원본 이미지가 없거나 표준 입출력 문제면 모델을 부르지 않는다. 엔진에는 글에 나온 차례의 그림 경로를 준다."""
+    png = {"name": "p.png", "data": b64(b"\x89PNG\r\n\x1a\nshot")}
+    text = "정수 a, b의 합을 return 하도록 solution 함수를 완성하세요.\n![그림 2](fig:2)\n![그림 1](fig:1)\n![그림 9](fig:9)\n\n제한사항\n- 1 이상 100 이하"
+    figure = b64(b"\x89PNG\r\n\x1a\nfig")
+    cases = [{"input": "[1, 2]", "expected": "3"}, {"input": "[5, 5]", "expected": "11"}]
+    pid = call("/api/problems/new", title="합", text=text, cases=cases, files=[png], figures=[{"n": 1, "data": figure}, {"n": 2, "data": figure}])[1]["id"]
+    assert server.problem_shape(pid, "python")["figures"] == [str(server.FIGURES / pid / "2.png"), str(server.FIGURES / pid / "1.png")]  # 글의 차례, 없는 9는 빼고
+    failed = {"verified": "none", "examples_failed": True, "why": "AI가 쓴 풀이가 공개 예시를 통과하지 못했어요.", "doubts": [{"where": "예시 2", "note": "기대 결과와 풀이가 맞지 않음"}]}
+    table = lambda rows: {"tables": [{"rows": [{"cells": ["a", "b", "result"]}] + [{"cells": row} for row in rows]}]}  # noqa: E731
+    fake = FakeLlm({"ingest.tables": [table([["1", "2", "3"], ["5", "5", "10"]])]})
+    with use_llm(fake):
+        server.cross_done(pid, failed)
+    assert [c["task"] for c in fake.calls] == ["ingest.tables"] and fake.calls[0]["images"] == [b"\x89PNG\r\n\x1a\nshot"], fake.calls
+    doubts = server.PROBLEMS[pid].check["doubts"]
+    assert doubts[1:] == [{"where": "예시 2", "note": "원본을 다시 읽으니 기대 결과가 달라 보여요. 지금: 11, 원본: 10. 원본과 견줘 고쳐 주세요."}], doubts
+    assert [case["expected"] for case in server.PROBLEMS[pid].cases if not case.get("made")] == ["3", "11"]  # 예시는 바꾸지 않는다
+    with use_llm(FakeLlm({"ingest.tables": [table([["1", "2", "3"], ["5", "5", "11"]])]})):
+        server.cross_done(pid, failed)
+    assert server.PROBLEMS[pid].check["doubts"][1:] == [{"where": "예시", "note": "원본을 다시 읽어도 예시는 같아요. AI가 문제(그림의 규칙 포함)를 잘못 이해했을 수 있어요."}]
+    with use_llm(FakeLlm({"ingest.tables": [table([["5", "5", "11"]])]})):  # 예시 수가 다르면 입력이 같은 것끼리만 견준다(짝이 없는 예시 1을 짚는다)
+        server.cross_done(pid, failed)
+    assert server.PROBLEMS[pid].check["doubts"][1:] == [{"where": "예시 1", "note": "원본에서 같은 입력의 예시를 찾지 못했어요(지금 2개, 원본 1개). 원본과 견줘 주세요."}]
+    with use_llm(FakeLlm({"ingest.tables": [table([["1", "2", "3"], ["5", "4", "10"], ["7", "7", "14"]])]})):  # 일부만 짝이 맞으면 짝이 없는 예시를 짚고 같다고 하지 않는다
+        server.cross_done(pid, failed)
+    assert server.PROBLEMS[pid].check["doubts"][1:] == [{"where": "예시 2", "note": "원본에서 같은 입력의 예시를 찾지 못했어요(지금 2개, 원본 3개). 원본과 견줘 주세요."}]
+    with use_llm(FakeLlm({"ingest.tables": [table([["5", "4", "9"]])]})):  # 견줄 짝이 하나도 없으면 같다고 말하지 않는다
+        server.cross_done(pid, failed)
+    assert server.PROBLEMS[pid].check["doubts"][1:] == [{"where": "예시", "note": "원본을 다시 읽었지만 예시 수가 달라 견주지 못했어요(지금 2개, 원본 1개). 원본과 견줘 주세요."}]
+    server.GEN[pid] += 1
+    fake = FakeLlm({})
+    with use_llm(fake):
+        server.cross_done(pid, failed, gen=server.GEN[pid] - 1)  # 그사이 글이 바뀐 옛 대조: 다시 읽지도 남기지도 않는다
+    assert fake.calls == [] and server.PROBLEMS[pid].check["doubts"][1:][0]["note"].startswith("원본을 다시 읽었지만")
+    with patch.object(server, "reread_examples", side_effect=KeyError("n")):  # 다시 읽기가 깨져도 대조 결과는 남긴다
+        server.cross_done(pid, {**failed, "why": "깨져도 남는다"})
+    assert server.PROBLEMS[pid].check["why"] == "깨져도 남는다"
+    many = "\n".join(f"![그림 {n}](fig:{n})" for n in [3, 3, 1, *range(4, 30)])  # 같은 그림은 한 번, 20개까지
+    server.set_row(pid, text=many)
+    server.save_figures(pid, {n: b"\x89PNG\r\n\x1a\nx" for n in range(1, 30)})
+    assert [Path(path).stem for path in server.problem_shape(pid, "python")["figures"]] == [str(n) for n in [3, 1, *range(4, 22)]]
+    plain = call("/api/problems/new", title="합 둘", text=text + " (둘)", cases=cases)[1]["id"]
+    program = call("/api/problems/new", title="합 셋", text=text + " (셋)", mode="program", cases=[{"input": "1 2", "expected": "3"}], files=[png])[1]["id"]
+    fake = FakeLlm({})
+    with use_llm(fake):
+        server.cross_done(plain, failed)  # 원본 이미지가 없다
+        server.cross_done(program, failed)  # 표준 입출력 문제는 표를 다시 읽지 않는다
+        server.cross_done(pid, {**failed, "examples_failed": False})
+    assert fake.calls == [] and server.PROBLEMS[plain].check["doubts"] == failed["doubts"]
+    for one in (pid, plain, program):
+        call("/api/problems/delete", id=one)
+
+
+def prep_progress() -> None:
+    """준비의 진행과 만든 테스트: 준비 중에 풀이 가이드를 예시로 채점한 결과(tries)가 상태와 준비 폴링에 실리고, 준비가 아닐 때의 채점은 세지 않는다.
+    등록한 문제의 상태에는 대조로 만든 숨은 테스트(made_cases. 긴 값은 줄여서)와 효율성 테스트 수(made_large)가 실린다(수정 화면이 보인다)."""
+    pid = server.register(GOOD)["id"]
+    server.PREPARING.add(pid)
+    try:
+        server.verify(pid, "def solution(a, b):\n    return a - b")
+        server.verify(pid, "def solution(a, b):\n    return a + b")
+        server.verify(pid, "def solution(a, b):\n    return a + b", quick=True)  # 블록 확인은 세지 않는다
+        assert call("/api/prep", id=pid)[1]["tries"] == ["failed", "passed"]
+        assert call("/api/state", id=pid)[1]["problem"]["tries"] == ["failed", "passed"]
+    finally:
+        server.PREPARING.discard(pid)
+    server.verify(pid, "def solution(a, b):\n    return a + b")
+    assert server.TRIES[pid] == ["failed", "passed"]  # 준비가 아닐 때(수정의 다시 채점 등)는 세지 않는다
+    long = "[" + ", ".join(["7"] * 200) + "]"
+    rows = [*server.PROBLEMS[pid].cases, {"id": "m1", "kind": "accuracy", "tag": "edge", "input": "[0, 0]", "expected": "0", "made": True},
+            {"id": "m2", "kind": "accuracy", "tag": "random", "input": long, "expected": "1400", "made": True}, {"id": "e1", "kind": "efficiency", "gen": 0, "made": True}]
+    server.set_row(pid, cases=rows)
+    got = call("/api/state", id=pid)[1]["problem"]
+    assert got["made_cases"][0] == {"tag": "edge", "input": "[0, 0]", "expected": "0"} and got["made_large"] == 1, got["made_cases"]
+    assert got["made_cases"][1]["input"] == long[:300] + f"… ({len(long):,}자)" and len(got["own_cases"]) == 2, got["made_cases"][1]
+    call("/api/problems/delete", id=pid)
+
+
 def color_tokens() -> None:
     """화면 색: 라이트는 :root, 다크는 :root[data-scheme="dark"] 한 벌. 부품 규칙에는 색 값을 박지 않는다."""
     import re
@@ -4060,6 +4334,7 @@ def math_render() -> None:
         "broken": "깨진 $\\frac{1$ 식", "href": "$\\href{javascript:alert(1)}{x}$", "img": "<img src=x onerror=alert(1)> 글", "script": "<script>alert(1)</script> 글",
         "link": "[x](javascript:alert(1)) 와 [y](JaVaScRiPt:alert(2))", "plain": "그냥 글입니다. 수식 없음.",
         "big": "가나다 $ " * 8000, "dollars": "$" * 1000 + "\n" + "$a$ " * 300, "long": "x_i " * 12000, "open_br": "\\[ a " * 12000, "open_par": "\\( a " * 12000, "tickmath": "값 $a `b` c$ 끝", "rejcode": "\\$`10^5`$", "rejbold": "$$a `**x**` c$",
+        "fig": "앞 글\n![그림 1](fig:1)\n뒤 글",
     }
     script = "const esc = (t) => String(t ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\n" + source + """
 globalThis.window = globalThis;
@@ -4073,9 +4348,16 @@ for (const [k, text] of Object.entries(cases)) {
   const shown = tex.map((x) => katex.renderToString(x, { throwOnError: false, trust: false }));
   out[k] = { html, ms, tex, shown };
 }
-console.log(JSON.stringify(out));
+const figs = rich("| a | b |\\n| --- | --- |\\n| 1 | 2 |\\n![그림 2](fig:2)\\n![그림 9](fig:9)\\n글 ![그림 3](fig:3) 안\\n![x](javascript:alert(1))", true, false,
+  (n) => (n === 2 ? '/figure/u1/2" onerror="x' : n === 3 ? "/figure/u1/3" : ""));
+console.log(JSON.stringify({ out, figs }));
 """ % (json.dumps(str(HERE / "katex" / "katex.min.js")), json.dumps(cases))
-    got = json.loads(subprocess.run([node, "-"], input=script, capture_output=True, text=True, check=True).stdout)  # 큰 입력이라 인자 대신 표준 입력으로(리눅스는 인자 하나에 128KB까지다)
+    both = json.loads(subprocess.run([node, "-"], input=script, capture_output=True, text=True, check=True).stdout)  # 큰 입력이라 인자 대신 표준 입력으로(리눅스는 인자 하나에 128KB까지다)
+    got, figs = both["out"], both["figs"]
+    # 그림 줄: 주소를 주면 그 주소의 그림(글의 주소가 아니라 앱이 정한 주소, 따옴표는 이스케이프), 없으면 자리 표시. 문단 속 그림 꼴과 다른 주소는 그림이 아니다
+    assert figs.count("<img ") == 1 and 'src="/figure/u1/2&quot; onerror=&quot;x"' in figs and "</table>" in figs, figs
+    assert '<p class="fig-missing">[그림 9]</p>' in figs and "/figure/u1/3" not in figs, figs
+    assert '<p class="fig-missing">[그림 1]</p>' in got["fig"]["html"] and "<img" not in got["fig"]["html"], got["fig"]["html"]
     math = lambda k: len(re.findall(r'class="katex"|data-tex=', got[k]["html"]))  # noqa: E731  (KaTeX 결과나 렌더 자리)
     for k in ("sub", "paren", "bracket"):
         assert math(k) >= 1, (k, got[k]["html"])
@@ -4657,16 +4939,25 @@ def read_check() -> None:
     fake = FakeLlm({"ingest.transcribe": [{"readable": True, "text": half}, {"readable": True, "text": good}]})
     with use_llm(fake), patch.object(ocr_tool, "run_ocr", return_value=""):  # 글자 읽기 없음
         got = call("/api/problems/read", files=[png])[1]
-    assert (got["text"], got["doubts"], len(fake.calls)) == (good, [], 2), got  # 그 장을 한 번 다시 읽어 바로잡았다
+    reads = lambda fake: sum(c["task"] == "ingest.transcribe" for c in fake.calls)  # noqa: E731 - 표가 있는 장은 표 다시 읽기(ingest.tables)도 부른다(여기는 대본이 없어 처음 읽은 표를 쓴다)
+    assert (got["text"], got["doubts"], reads(fake)) == (good, [], 2), got  # 그 장을 한 번 다시 읽어 바로잡았다
     fake = FakeLlm({"ingest.transcribe": [{"readable": True, "text": half}, {"readable": True, "text": half}]})
     with use_llm(fake), patch.object(ocr_tool, "run_ocr", return_value=good.replace("1,000", "100")):  # 글자 읽기는 1,000을 100으로 읽었다
         got = call("/api/problems/read", files=[png])[1]
     assert got["doubts"] == [{"where": "입출력 예", "note": "읽지 못한 줄이 1개 있어요(표의 제목 줄과 칸 수가 다르거나 값을 읽지 못했어요)"},
                              {"where": "1번째 장", "ai": "1000", "ocr": "100"}], got["doubts"]
-    assert len(fake.calls) == 2  # 다시 읽기는 한 번만
+    assert reads(fake) == 2  # 다시 읽기는 한 번만
     fake = FakeLlm({"ingest.transcribe": [{"readable": True, "text": good.replace("1 이상 1,000 이하", "작은 수")}] * 2})
     with use_llm(fake), patch.object(ocr_tool, "run_ocr", return_value=""):
         assert call("/api/problems/read", files=[png])[1]["doubts"] == [{"where": "제한사항", "note": "수 범위를 찾지 못했어요"}]
+    # 표 다시 읽기(ingest.tables)에서 세 값이 다른 칸은 장 번호 없이 doubts에 실리고, 그 장을 한 번 다시 읽는다
+    tables = lambda cell: {"tables": [{"rows": [{"cells": ["a", "b", "result"]}, {"cells": ["1", "2", "3"]}, {"cells": [cell, "5", "10"]}]}]}  # noqa: E731
+    fake = FakeLlm({"ingest.transcribe": [{"readable": True, "text": good}] * 2, "ingest.tables": [tables("8"), tables("9"), tables("8"), tables("9")]})
+    with use_llm(fake), patch.object(ocr_tool, "run_ocr", return_value=""):
+        got = call("/api/problems/read", files=[png])[1]
+    [doubt] = got["doubts"]  # 두 번은 함께 불러 어느 쪽이 8인지는 정해지지 않는다(값의 차례는 처음 읽은 것이 먼저)
+    assert got["text"] == good and doubt["where"] == "1번째 장 표" and doubt["note"] in [f"2번째 줄 1번째 칸을 읽을 때마다 다르게 읽었어요: 5 / {a} / {b}" for a, b in (("8", "9"), ("9", "8"))], got
+    assert [c["task"] for c in fake.calls].count("ingest.transcribe") == 2, fake.calls
 
 
 def cross_cases() -> None:
@@ -5412,6 +5703,10 @@ def main() -> None:
     stages_split_verify()
     newest_models()
     read_check()
+    figure_store()
+    example_reread()
+    prep_progress()
+    figure_fetch()
     cross_cases()
     way_saved()
     read_write_apart()

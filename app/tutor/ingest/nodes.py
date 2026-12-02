@@ -5,6 +5,8 @@ from . import ocr as ocr_tool
 from .files import split_files as split
 from .state import IngestError, IngestState
 from .text import drop_overlap
+from .figures import mark_page, number
+from .tables import vote_tables
 from .text import join_text as join
 from .transcribe import transcribe_page
 
@@ -36,12 +38,15 @@ def transcribe(state: IngestState) -> dict:
     """AI가 연결돼 있으면 이미지는 모델로 읽는다(tesseract는 잘못 읽은 글자를 못 걸러 낸다). 두 번 다 실패한 장만 ocr로."""
     for _ in range(READ_TRIES):
         try:
-            text = transcribe_page(state.index + 1, state.pages[state.index])
+            text, boxes = transcribe_page(state.index + 1, state.pages[state.index])
         except LlmNotConfigured:
             return {"model_failed": "not_configured"}
         except IngestError:  # 시간 초과, 호출 실패, 빈 글
             continue
-        return {"model_failed": "", "parts": [*state.parts, text], "index": state.index + 1}
+        text, doubts = vote_tables(state.index + 1, state.pages[state.index], text)  # 표가 있는 장은 표만 두 번 더 읽어 다수결
+        text, figures = mark_page(state.index, text, boxes)  # 그림 자리는 장마다 고유한 표시로(장을 이을 때 겹친 줄로 지워지지 않게)
+        return {"model_failed": "", "parts": [*state.parts, text], "index": state.index + 1, "table_doubts": [*state.table_doubts, *doubts],
+                "page_figures": [*state.page_figures, *figures]}
     return {"model_failed": "failed"}
 
 
@@ -52,7 +57,7 @@ def merge(state: IngestState) -> dict:
         if pages:
             pages[-1], part = drop_overlap(pages[-1], part)
         pages.append(part)
-    body = "\n\n".join(part for part in [state.text, *pages] if part.strip())
-    if not body:
+    body, figures = number("\n\n".join(part for part in [state.text, *pages] if part.strip()), state.page_figures)
+    if not body.strip():
         raise IngestError("문제 글이 비었어요. 글을 붙여 넣거나 파일을 올려 주세요.")
-    return {"body": body}
+    return {"body": body, "figures": figures}

@@ -294,7 +294,7 @@ function plainTables(text) {
   return lines.join("\n");
 }
 
-function rich(text, headings, program) {
+function rich(text, headings, program, figs) { // figs(n): 그림 n의 주소(없으면 자리 표시만). 그림 주소는 글이 아니라 이 앱이 정한다
   const out = [];
   let pairable = null; // 바로 앞에 놓은 예제 입력 {n, at}(같은 번호의 출력이 오면 두 칸으로 묶는다)
   String(text || "").split(/```[a-zA-Z0-9]*\n?/).forEach((part, i) => {
@@ -331,6 +331,13 @@ function rich(text, headings, program) {
         continue;
       }
       if (!t) { flush("table", "list", "numbered"); continue; } // 빈 줄은 문단만 끊는다. 표와 목록은 다른 글이 올 때까지 잇는다
+      const fig = /^!\[[^\]\n]*\]\(fig:(\d{1,3})\)$/.exec(t); // 문제 글의 그림 한 줄 ![그림 n](fig:n)
+      if (fig) {
+        flush();
+        const src = figs && figs(Number(fig[1]));
+        out.push(src ? `<figure class="fig"><img src="${esc(src)}" alt="그림 ${fig[1]}"></figure>` : `<p class="fig-missing">[그림 ${fig[1]}]</p>`);
+        continue;
+      }
       if (t.startsWith("|") && t.length > 1) { flush("table"); table.push(t); continue; }
       if (/^[-•]\s+/.test(t)) { flush("list"); list.push(t.replace(/^[-•]\s+/, "")); continue; }
       const num = /^(\d{1,2})[.)]\s+(\S.*)$/.exec(t);
@@ -934,17 +941,18 @@ function renderPreview(d) {
   if (!d) return;
   const lines = text.split(LINE_BREAK), program = $("new-mode").value === "program", out = EDIT ? ["sample", "noise"] : ["title", "sample", "noise"];
   const part = (keep) => lines.filter((_, i) => keep(kindAt(d, lines, i))).join("\n");
-  $("preview").innerHTML = rich(part((k) => !out.includes(k)), true, program);
+  $("preview").innerHTML = rich(part((k) => !out.includes(k)), true, program, figSrc);
   const io = part((k) => k === "sample");
-  $("io-raw").innerHTML = io.trim() ? rich(io, true, program) : "";
+  $("io-raw").innerHTML = io.trim() ? rich(io, true, program, figSrc) : "";
   $("io-raw-box").hidden = !io.trim();
 }
 
 /* 웹 페이지에서 복사한 글(text/html)을 글로: 메뉴·머리글·바닥글·옆 칸·단추·스크립트·숨긴 것은 빼고, 위첨자는 ^, 아래첨자는 _, TeX가 달린 수식은 $…$로 둔다.
-   DOMParser로 읽기만 하고 화면에 HTML로 넣지 않는다(스크립트가 돌거나 그림을 부르지 않는다). 사이트를 가리지 않는 일반 태그·역할만 본다 */
+   DOMParser로 읽기만 하고 화면에 HTML로 넣지 않는다(스크립트가 돌거나 그림을 부르지 않는다). 사이트를 가리지 않는 일반 태그·역할만 본다.
+   figs({from, srcs})를 주면 본문의 그림(<img>)은 그 자리에 ![그림 n](fig:n) 한 줄로 두고 주소를 srcs에 모은다(n은 from 다음부터). 아이콘처럼 작은 그림은 뺀다 */
 const PAGE_JUNK = "nav, aside, form, button, select, input, script, style, noscript, template, iframe, object, embed, svg, canvas, img, picture, video, audio, [hidden], [aria-hidden=true], [role=navigation], [role=banner], [role=contentinfo], [role=complementary], [role=search]";
 const PAGE_BLOCK = /^(ADDRESS|ARTICLE|BLOCKQUOTE|CAPTION|DD|DETAILS|DIV|DL|DT|FIELDSET|FIGCAPTION|FIGURE|FOOTER|H[1-6]|HEADER|HR|LI|MAIN|OL|P|PRE|SECTION|SUMMARY|TABLE|TBODY|TFOOT|THEAD|TR|UL)$/;
-function pageText(html) {
+function pageText(html, figs) {
   const doc = new DOMParser().parseFromString(html, "text/html");
   for (const el of doc.querySelectorAll('annotation[encoding="application/x-tex"]')) (el.closest("math") || el).replaceWith(`$${el.textContent.trim()}$`);
   for (const el of doc.querySelectorAll('script[type^="math/tex"]')) el.replaceWith(/mode=display/.test(el.type) ? `$$${el.textContent.trim()}$$` : `$${el.textContent.trim()}$`);
@@ -953,6 +961,18 @@ function pageText(html) {
     el.replaceWith(el.localName === "msup" ? `${a}^${b}` : el.localName === "msub" ? `${a}_${b}` : `${a}_${b}^${c}`);
   }
   for (const el of doc.querySelectorAll("header, footer")) if (!el.parentElement.closest("article, main, section")) el.remove(); // 쪽 전체의 머리글·바닥글만(글 안의 머리글은 문제 제목일 수 있다)
+  if (figs) { // 메뉴·옆 칸·숨긴 것 안의 그림은 먼저 뺀다
+    doc.querySelectorAll(PAGE_JUNK.replace("img, picture, ", "")).forEach((el) => el.remove());
+    doc.querySelectorAll("[style]").forEach((el) => { if (el.style.display === "none" || el.style.visibility === "hidden") el.remove(); });
+    for (const img of doc.querySelectorAll("img")) {
+      const src = img.getAttribute("src") || "", small = ["width", "height"].some((k) => img.hasAttribute(k) && Number(img.getAttribute(k)) < 24); // 아이콘·추적 점(0 크기 포함)
+      if (small || !/^(https?:|data:image\/(png|jpeg|gif|webp);base64,)/i.test(src)) continue;
+      figs.srcs.push(src);
+      const line = doc.createElement("p");
+      line.textContent = `![그림 ${figs.from + figs.srcs.length}](fig:${figs.from + figs.srcs.length})`;
+      (img.closest("picture") || img).replaceWith(line);
+    }
+  }
   doc.querySelectorAll(PAGE_JUNK).forEach((el) => el.remove());
   doc.querySelectorAll("[style]").forEach((el) => { if (el.style.display === "none" || el.style.visibility === "hidden") el.remove(); });
   for (const el of doc.querySelectorAll("sup, sub")) el.replaceWith(`${el.localName === "sup" ? "^" : "_"}${el.textContent.trim()}`);
@@ -987,7 +1007,8 @@ document.addEventListener("paste", (e) => {
   const html = e.clipboardData.getData("text/html"), plain = e.clipboardData.getData("text/plain");
   if (!html) return;
   let text = "";
-  try { text = pageText(html); } catch (err) { return; }
+  const figs = { from: lastFig(), srcs: [] };
+  try { text = pageText(html, figs); } catch (err) { return; }
   if (!text.trim() || text.trim().length * 2 < plain.trim().length) return;
   e.preventDefault();
   ta.focus();
@@ -995,7 +1016,30 @@ document.addEventListener("paste", (e) => {
     ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, "end");
     ta.dispatchEvent(new Event("input", { bubbles: true }));
   }
+  if (figs.srcs.length) pastedFigures(figs);
 });
+
+/** 지금 글과 그림에서 가장 큰 그림 번호(새 그림은 그다음부터). */
+const lastFig = () => Math.max(0, ...Object.keys(FIGS || {}).map(Number), ...figNumbers($("new-text").value), ...(EDIT ? EDIT.figures : []));
+/** 붙여 넣은 웹 글의 그림을 받아 둔다. 웹 주소는 서버가 받고(이 화면은 다른 사이트를 부르지 않는다), 데이터 URL은 그대로 그린다. 받지 못한 그림은 자리 표시로 남는다.
+    수정 화면에서 처음 그림을 더하면 저장된 그림도 함께 담아 둔다(저장할 때 그림을 통째로 바꾸므로) */
+async function pastedFigures({ from, srcs }) {
+  await keepFigs($("new-text").value); // 새 그림 번호(from 다음)는 저장된 그림 번호보다 크다
+  const mine = FIGS; // 받는 사이 등록하거나 화면을 비우면(FIGS가 바뀐다) 받은 것을 버린다
+  say(`그림 ${srcs.length}개를 받는 중…`);
+  let missed = 0;
+  for (const [i, src] of srcs.entries()) {
+    const got = /^data:/i.test(src) ? { ok: true, data: { data: src } } : await api("/api/figures/fetch", { url: src });
+    const png = got.ok && (await asPng(got.data.data));
+    if (FIGS !== mine) return;
+    if (png) FIGS[from + i + 1] = png; else missed += 1;
+  }
+  renderDetect();
+  const note = missed ? `그림 ${srcs.length - missed}개를 넣었어요. ${missed}개는 받지 못해 [그림 n] 자리만 남겼어요. 원본에서 캡처해 올려 주세요.` : `그림 ${srcs.length}개를 넣었어요.`;
+  $("read-note").textContent = note;
+  $("read-note").hidden = false;
+  say(note);
+}
 
 /** 등록 화면의 케이스 칸을 처음으로(케이스 한 줄, 카드 보기, 알림 숨김). */
 function resetCases() {
@@ -1045,6 +1089,8 @@ let FILES = [];
 let filesTouched = false;
 let filesRead = false; // 지금 파일 목록에서 글을 읽어 왔다
 let readBase = null; // 처음 읽어 오기 전에 사용자가 적은 글(다시 읽을 때는 이것만 보낸다. 읽어 온 글이 두 벌이 되지 않게)
+let FIGS = null; // 이번에 읽어 온 글의 그림 {n: PNG 데이터 URL}. null이면 읽지 않았다(수정이면 저장된 그림 그대로)
+const figSrc = (n) => (FIGS ? FIGS[n] : EDIT && EDIT.figures.includes(n) ? `/figure/${EDIT.id}/${n}` : "");
 const kindOf = (name) => (/\.([^.]+)$/.exec(name) || ["", ""])[1].toLowerCase();
 
 function newError(text, conn, field) {
@@ -1063,6 +1109,14 @@ function clearError() {
 /** 수정에서 글(공백 차이는 빼고)이나 케이스를 바꿨다: 서버가 풀이를 다시 준비할 수 있다(edit). */
 const editRedo = () => !!EDIT && (EDIT.text.split(/\s+/).join(" ") !== keptText().trim().split(/\s+/).join(" ") || EDIT.cases !== caseKey(formCases()) || EDIT.flags !== flagKey());
 
+/** 확인 화면: 읽어 온 글(수정 화면이면 저장한 글) 옆에 원본 이미지를 장 차례로 둔다. 확인이 필요한 곳의 장을 누르면 그 장으로 간다. */
+function renderOriginals() {
+  const pages = filesRead || EDIT ? FILES.filter((x) => x.image) : [];
+  setHtml($("originals"), pages.map((x, i) => `<figure class="orig-page" id="page-${i + 1}" tabindex="-1"><figcaption>${i + 1}번째 장</figcaption><img src="${esc(x.url)}" alt="원본 ${i + 1}번째 장"></figure>`).join(""));
+  $("originals").hidden = !pages.length;
+  $("text-row").classList.toggle("with-originals", !!pages.length);
+}
+
 function renderFiles() {
   $("file-list").hidden = !FILES.length;
   $("read-files").toggleAttribute("data-ai", connected() && FILES.some((x) => x.image)); // 사진은 AI가 읽는다
@@ -1071,6 +1125,7 @@ function renderFiles() {
   syncForm();
   $("file-list").innerHTML = FILES.map((x, i) => `<li class="file"><span class="no">${i + 1}</span>${x.image ? `<img src="${esc(x.url)}" alt="${esc(x.name)}" title="${esc(x.name)}">` : `<span class="file-name">${esc(x.name)}</span>`}
     <button type="button" class="btn quiet small" data-file-drop="${i}" aria-label="${i + 1}번 파일 빼기">빼기</button></li>`).join("");
+  renderOriginals();
 }
 
 function setFiles(list) {
@@ -1079,6 +1134,7 @@ function setFiles(list) {
   filesTouched = false;
   filesRead = false;
   readBase = null;
+  FIGS = null;
   $("read-note").hidden = true;
   renderFiles();
 }
@@ -1115,6 +1171,54 @@ async function filesBody() { // 보관된 원본은 서버에서 다시 받아 �
   }));
 }
 
+const FIG_MAX = 7.5 * 1024 * 1024; // 그림 하나(디코드 뒤)의 상한. 서버는 8MB를 넘는 그림이 있으면 등록을 거절한다
+const pngBytes = (url) => Math.floor(((url.length - url.indexOf(",") - 1) * 3) / 4);
+/** 캔버스를 PNG로. 상한을 넘으면 줄여 다시 그린다(사진처럼 큰 그림). 그래도 넘으면 null */
+function canvasPng(source, sx, sy, sw, sh) {
+  for (let scale = 1; scale >= 0.1; scale *= 0.7) {
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(sw * scale));
+    c.height = Math.max(1, Math.round(sh * scale));
+    c.getContext("2d").drawImage(source, sx, sy, sw, sh, 0, 0, c.width, c.height);
+    const url = c.toDataURL("image/png");
+    if (pngBytes(url) <= FIG_MAX) return url;
+  }
+  return null;
+}
+const figNumbers = (text) => [...new Set([...String(text).matchAll(/\]\(fig:(\d+)\)/g)].map((m) => Number(m[1])))];
+/** 그림(데이터 URL이나 이 앱의 주소)을 PNG 데이터 URL로. 그리지 못하면 null */
+async function asPng(url) {
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return canvasPng(img, 0, 0, img.naturalWidth, img.naturalHeight);
+  } catch (e) { return null; }
+}
+/** 그림을 더하기 전에: 아직 그림을 담지 않았으면(FIGS가 null) 빈 것으로 시작하고, 수정 화면이면 글(text)에 있는 저장된 그림을 받아 둔다(저장할 때 그림을 통째로 바꾸므로). */
+async function keepFigs(text) {
+  if (FIGS) return;
+  FIGS = {};
+  if (EDIT) for (const n of figNumbers(text).filter((n) => EDIT.figures.includes(n))) { const png = await asPng(`/figure/${EDIT.id}/${n}`); if (png) FIGS[n] = png; }
+}
+/** 읽어 온 글의 그림: 올린 이미지 가운데 page번째에서 자리(0~1000)를 테두리가 잘리지 않게 조금 넉넉히 잘라 PNG로. {n: 데이터 URL}. 못 자른 그림은 자리 표시로 남는다 */
+async function cropFigures(list) {
+  const pages = FILES.filter((x) => x.image), out = {}, PAD = 8; // 가로·세로의 0.8%
+  for (const f of list || []) {
+    if (!pages[f.page]) continue;
+    try {
+      const img = new Image();
+      img.src = pages[f.page].url;
+      await img.decode();
+      const [x0, y0, x1, y1] = f.box.map((v, i) => Math.round((Math.min(1000, Math.max(0, v + (i < 2 ? -PAD : PAD))) / 1000) * (i % 2 ? img.naturalHeight : img.naturalWidth)));
+      if (x1 - x0 < 2 || y1 - y0 < 2) continue;
+      const png = canvasPng(img, x0, y0, x1 - x0, y1 - y0);
+      if (png) out[f.n] = png;
+    } catch (e) { /* 이미지를 그리지 못했다 */ }
+  }
+  return out;
+}
+
 let autoTitle = ""; // 감지가 글에서 찾은 제목(사용자가 고치지 않았으면 등록할 때 본문에서 그 줄을 뺀다)
 /** 본문에서 제목으로 쓴 줄(과 바로 뒤 빈 줄)을 뺀다. */
 function dropTitleLine(text, title) {
@@ -1125,8 +1229,9 @@ function dropTitleLine(text, title) {
 }
 /** 읽은 글을 대조해 어긋난 곳(서버가 한 번 다시 읽고도 남은 것). 글 칸 바로 위에 목록으로. */
 function showDoubts(list) {
-  const rows = (list || []).map((d) => (d.note ? `${d.where}: ${d.note}` : `${d.where}: AI는 ${d.ai}, 글자 읽기는 ${d.ocr}`));
-  $("doubts").innerHTML = rows.length ? `<span><strong>확인이 필요한 곳 ${rows.length}개</strong><ul>${rows.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></span>` : "";
+  const rows = (list || []).map((d) => [d.note ? `${d.where}: ${d.note}` : `${d.where}: AI는 ${d.ai}, 글자 읽기는 ${d.ocr}`, (/^(\d+)번째 장/.exec(d.where || "") || [])[1]]);
+  const item = ([text, page]) => (page && document.getElementById(`page-${page}`) ? `<li><button type="button" class="link-btn" data-doubt-page="${page}" aria-controls="originals">${esc(text)}</button></li>` : `<li>${esc(text)}</li>`); // 원본 칸에 그 장이 있으면 눌러 그 장으로
+  $("doubts").innerHTML = rows.length ? `<span><strong>확인이 필요한 곳 ${rows.length}개</strong><ul>${rows.map(item).join("")}</ul></span>` : "";
   $("doubts").hidden = !rows.length;
 }
 
@@ -1152,6 +1257,8 @@ async function readFiles(keep) {
     say("");
     return false;
   }
+  await keepFigs(readBase); // 읽기 전 글에 있던 그림(붙여 넣은 웹 그림, 수정 화면의 저장된 그림)은 남긴다. 새 그림은 그다음 번호다
+  Object.assign(FIGS, await cropFigures(r.data.figures));
   $("new-text").value = r.data.text;
   filesRead = true;
   renderFiles();
@@ -1167,6 +1274,15 @@ async function readFiles(keep) {
   return true;
 }
 
+/** 수정 화면: AI가 대조로 만든 숨은 테스트(읽기만). 효율성 테스트는 입력이 커서 수만 */
+function renderMade(p) {
+  const list = p.made_cases || [], large = p.made_large || 0, word = Object.fromEntries(MADE_KINDS);
+  $("made-sum").textContent = `AI가 만든 테스트 ${list.length + large}개`;
+  $("made-list").innerHTML = list.map((c) => `<li>${word[c.tag] ? `<span class="tag">${word[c.tag]}</span> ` : ""}<code>${esc(c.input)}</code> → <code>${esc(c.expected)}</code></li>`).join("")
+    + (large ? `<li class="muted">효율성 테스트 ${large}개(입력이 커서 보이지 않아요)</li>` : "");
+  $("made-box").hidden = !(list.length + large);
+}
+
 function formMode(editing) {
   $("new-title-h").textContent = editing ? "문제 수정" : "내 문제 넣기";
   // 수정은 준비 없이 바로 저장한다. 등록 화면의 글을 그대로 쓰지 않는다
@@ -1177,6 +1293,7 @@ function formMode(editing) {
   $("new-mode").disabled = editing; // 입출력 방식은 등록할 때만 고른다(바꾸면 케이스와 코드가 모두 달라진다)
   $("new-mode-note").hidden = !editing;
   $("edit-confirm").hidden = true;
+  if (!editing) $("made-box").hidden = true;
   clearError();
 }
 
@@ -1220,7 +1337,7 @@ async function showEdit(pid) {
   const own = p.own_cases || p.examples; // 수정 화면은 숨긴 케이스도 값을 보여 준다
   $("new-float").checked = !!p.float_output;
   $("new-many").checked = !!p.many_answers;
-  EDIT = { id: pid, text: p.text.trim(), cases: caseKey(own), flags: flagKey() };
+  EDIT = { id: pid, text: p.text.trim(), cases: caseKey(own), flags: flagKey(), figures: p.figures || [] };
   fillLangs();
   $("new-mode").value = p.mode || "function";
   $("new-title").value = p.title;
@@ -1233,6 +1350,7 @@ async function showEdit(pid) {
   resetCases();
   setFiles(p.assets.map((a) => ({ name: a.name, kind: a.type, image: IMAGE_KINDS.includes(a.type), url: `/asset/${pid}/${a.n}`, asset: a }))); // 새로 올리지 않으면 그대로 둔다
   putRows(own);
+  renderMade(p);
   syncForm();
   renderDetect();
   detect(true); // 미리보기의 구역만 나눈다(수정은 칸을 덮지 않는다)
@@ -1273,6 +1391,7 @@ async function registerProblem(sure) {
   const r = await work(editing ? "고친 내용을 저장하는 중…" : "문제를 등록하는 중…", "new", async () => {
     try {
       if (editing ? filesTouched : FILES.length) body.files = await filesBody(); // 수정에서 파일을 건드리지 않았으면 보내지 않는다(원본 그대로)
+      if (FIGS) body.figures = Object.entries(FIGS).filter(([n]) => figNumbers(text).includes(Number(n))).map(([n, data]) => ({ n: Number(n), data })); // 다시 읽었을 때만(수정이면 저장된 그림을 바꾼다). 글에서 지운 그림은 보내지 않는다
     } catch (e) { return { ok: false, error: { code: "files", message: "올린 파일을 불러오지 못했어요. 빼고 다시 올려 주세요." } }; }
     return editing ? api("/api/problems/edit", { ...body, id: editing.id })
       : api("/api/problems/new", { ...body, language: $("new-lang").value, mode: $("new-mode").value, ...(hold ? { problem: false } : {}), ...(dupText === text ? { again: true } : {}) });
@@ -1375,7 +1494,7 @@ function applyState(data, mode = S.talk) {
     const p = S.problem;
     $("code").value = $("code")._seen = p.code || p.starter || ""; // 아직 쓴 코드가 없으면 그 언어의 시작 코드(함수 틀)
     S.blockCode = data.blocks || {};
-    $("p-text").innerHTML = rich(p.text, true, p.mode === "program") + (p.assets.length ? `<p class="assets"><span class="muted">원본</span>${p.assets.map((a) => `<button type="button" class="btn small" data-asset="${a.n}" title="${esc(a.name)}">원본 ${a.n}</button>`).join("")}</p>` : "");
+    $("p-text").innerHTML = rich(p.text, true, p.mode === "program", (n) => (p.figures.includes(n) ? `/figure/${S.pid}/${n}` : "")) + (p.assets.length ? `<p class="assets"><span class="muted">원본</span>${p.assets.map((a) => `<button type="button" class="btn small" data-asset="${a.n}" title="${esc(a.name)}">원본 ${a.n}</button>`).join("")}</p>` : "");
     document.title = `${p.title} · AlgoBlock`;
     S.solo = { shown: [], seen: p.study.hints_seen, total: p.study.hints_total, blocks: null, sol: null, ask: false, note: null };
     if (p.study.hints_seen) loadHints(true); // 전에 본 힌트와 블록 목차를 다시 보여 준다(새 힌트를 열지 않는다. 처음 보면 힌트 칸을 열 때 목차를 받는다)
@@ -1403,7 +1522,7 @@ function prepWatch(pid) {
     if (S.view !== "code" || S.pid !== pid) return;
     const r = await api("/api/prep", { id: pid });
     if (prepTimer !== id || S.view !== "code" || S.pid !== pid) return; // 그사이 상태를 다시 받았다(그쪽이 다시 건다)
-    if (r.ok && r.data.preparing === !!S.problem.preparing && r.data.checking === !!S.problem.checking) prepWatch(pid);
+    if (r.ok && r.data.preparing === !!S.problem.preparing && r.data.checking === !!S.problem.checking && (r.data.tries || []).length === (S.problem.tries || []).length) prepWatch(pid);
     else loadState();
   }, 3000);
 }
@@ -1505,12 +1624,25 @@ const madeOnly = (cases) => cases.some((c) => c.made && c.status === "failed") &
 /* made-pure:end */
 
 /** 등록한 문제의 준비·검증 한 줄: "풀이 준비 중 · 숨은 테스트 n개(경계 · 함정 · 무작위) · 효율성 n개 · 검증: 예시와 대조 모두 통과". 준비는 두 걸음이다(풀이 순서 → 숨은 테스트) */
+/** 준비의 진행: 이번 실행에서 풀이 가이드를 예시로 채점한 결과(tries)로 지금 어디쯤인지. 풀이는 세 번까지 쓴다 */
+const RETRIED = ["failed", "timeout", "compile_error", "runtime_error", "entry_missing"]; // 엔진이 한 급 올려 다시 푸는 채점 결과
+function triesLine(p) {
+  const t = p.tries || [], last = t[t.length - 1];
+  if (p.checking) return last === "passed" ? "AI 풀이가 예시를 통과했어요" : "";
+  if (!p.preparing || !t.length) return ""; // 아직 채점 전(풀이를 쓰는 중이거나 이미 있는 풀이로 블록을 나누는 중): '풀이 준비 중'만 보인다
+  if (last === "passed") return "AI 풀이가 예시를 통과했어요 · 블록 나누는 중";
+  if (!RETRIED.includes(last)) return "AI 풀이를 채점하지 못했어요 · 블록 나누는 중"; // 도구 없음·인자 형 등: 다시 풀지 않는다
+  if (t.length >= 3) return "AI 풀이가 예시를 통과하지 못했어요 · 블록 나누는 중";
+  return `AI 풀이가 예시를 통과하지 못해 다시 푸는 중(${t.length + 1}번째)`;
+}
 function renderCheckLine(p) {
   const c = p.check || {}, better = p.better && !p.preparing, hold = p.hold && !p.preparing && connected();
-  const parts = p.sample ? [] : [p.preparing ? "풀이 준비 중" : p.checking ? "숨은 테스트 만드는 중" : "", hold ? "문제 글로 보이지 않아 풀이 준비를 미뤘어요" : "", madeLine(c), p.verified_name ? `검증: ${p.verified_name}` : "", c.why && p.verified !== "all" ? String(c.why) : "", p.prepare_failed && !p.preparing ? "튜터가 풀이 순서를 준비하지 못했어요." : "",
+  const parts = p.sample ? [] : [p.preparing ? "풀이 준비 중" : p.checking ? "숨은 테스트 만드는 중" : "", triesLine(p), hold ? "문제 글로 보이지 않아 풀이 준비를 미뤘어요" : "", madeLine(c), p.verified_name ? `검증: ${p.verified_name}` : "", c.why && p.verified !== "all" ? String(c.why) : "", p.prepare_failed && !p.preparing ? "튜터가 풀이 순서를 준비하지 못했어요." : "",
     better ? "튜터의 풀이를 더 정확한 것으로 바꿀 수 있어요" : "", better ? "다시 준비하면 대화·해설·블록 칸은 처음부터예요(코드 칸과 제출 기록은 남아요)" : ""].filter(Boolean).map(esc); // 준비가 실패로 끝났으면 말하고 다시 준비하는 길을 둔다
   if (p.preparing) parts[0] += ` <span class="secs" data-since="${S.prepAt}">${since(S.prepAt)}초</span> · 보통 1분 안팎`; // 다른 기다림 표시처럼 지난 초
-  $("p-check").innerHTML = parts.length ? `${p.preparing || p.checking ? DOTS : ""}<span>${parts.join(" · ")}</span>${p.prepare_failed && !p.preparing ? ' <button type="button" class="btn small" id="prep-again-top" data-model>다시 준비</button>' : ""}${better ? ' <button type="button" class="btn small" id="swap-guide" data-model>다시 준비</button>' : ""}${hold ? ' <button type="button" class="btn small" id="prep-hold" data-model data-ai>준비 시작</button>' : ""}` : "";
+  const doubts = !p.sample && p.verified !== "all" && Array.isArray(c.doubts) ? c.doubts.filter((d) => d && d.where && d.note) : []; // 대조가 남긴 확인이 필요한 곳(예시가 풀이와 맞지 않음, 원본과 다르게 읽힌 예시 등)
+  const doubtList = doubts.length ? `<ul class="check-doubts" aria-label="확인이 필요한 곳">${doubts.slice(0, 6).map((d) => `<li>${esc(d.where)}: ${esc(d.note)}</li>`).join("")}${doubts.length > 6 ? `<li>그 밖에 ${doubts.length - 6}곳</li>` : ""}</ul>` : "";
+  $("p-check").innerHTML = parts.length ? `${p.preparing || p.checking ? DOTS : ""}<span>${parts.join(" · ")}</span>${p.prepare_failed && !p.preparing ? ' <button type="button" class="btn small" id="prep-again-top" data-model>다시 준비</button>' : ""}${better ? ' <button type="button" class="btn small" id="swap-guide" data-model>다시 준비</button>' : ""}${hold ? ' <button type="button" class="btn small" id="prep-hold" data-model data-ai>준비 시작</button>' : ""}${doubtList}` : "";
   $("p-check").hidden = !parts.length;
 }
 
@@ -3536,6 +3668,18 @@ document.addEventListener("click", (e) => {
     return void ($("file-list").querySelectorAll("button")[Math.min(i, FILES.length - 1)] || $("drop")).focus();
   }
   if (el.dataset.asset) return void openAsset(Number(el.dataset.asset));
+  if (el.dataset.doubtPage) { // 확인이 필요한 곳의 장을 원본 칸에서 보인다(잠깐 테두리로 짚는다)
+    const page = $(`page-${el.dataset.doubtPage}`);
+    if (!page) return;
+    $("originals").scrollIntoView({ block: "nearest" }); // 좁은 창에서는 원본 칸이 글 칸 아래에 있다
+    $("originals").scrollTop = page.offsetTop - 8;
+    $("originals").querySelectorAll(".flash").forEach((x) => x.classList.remove("flash"));
+    void page.offsetWidth; // 다시 누르면 다시 짚는다
+    page.classList.add("flash");
+    clearTimeout(page._flash);
+    page._flash = setTimeout(() => page.classList.remove("flash"), 1600);
+    return void page.focus({ preventScroll: true });
+  }
   if (el.dataset.noiseRestore !== undefined) { // 문제 밖으로 본 줄을 되돌려 남기거나 다시 뺀다. 다시 그린 뒤 같은 자리의 단추로
     const line = el.dataset.noiseRestore, at = [...$("noise-lines").querySelectorAll("[data-noise-restore]")].indexOf(el);
     KEEP.has(line) ? KEEP.delete(line) : KEEP.add(line);

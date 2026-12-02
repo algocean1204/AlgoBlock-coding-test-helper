@@ -424,7 +424,7 @@ a.ladder-next:hover { background: var(--fill); }
 .form-card, .card { padding: 24px; background: var(--surface); border-radius: var(--r-lg); box-shadow: var(--shadow-card); }
 #new-form { display: grid; gap: 20px; }
 .field { display: grid; gap: 6px; justify-items: start; }
-.field > input, .field > textarea { justify-self: stretch; }
+.field > input, .field > textarea, .field > .text-row { justify-self: stretch; }
 .cases { display: grid; gap: 10px; justify-items: start; padding-top: 20px; border-top: 1px solid var(--line); }
 .cases { position: relative; }
 #case-rows { display: grid; gap: 8px; justify-self: stretch; }
@@ -526,6 +526,9 @@ body.resizing .pane { pointer-events: none; }
 .prose h3:first-child { margin-top: 0; }
 .prose ul { display: grid; gap: 4px; padding-left: 18px; list-style: disc; }
 .prose ul li::marker { color: var(--faint); }
+.fig { margin: 12px 0; }
+.fig img { display: block; max-width: 100%; height: auto; border-radius: var(--r-md); box-shadow: var(--shadow-line); }
+.fig-missing { color: var(--muted); }
 .table-wrap { overflow-x: auto; border-radius: var(--r-md); background: var(--surface); box-shadow: var(--shadow-line); }
 .table-wrap table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 13px; line-height: 1.5; }
 .table-wrap th, .table-wrap td { padding: 7px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); word-break: normal; overflow-wrap: normal; }
@@ -964,6 +967,18 @@ a.lv.done:hover { background: var(--lvc); color: var(--on-lv); filter: brightnes
 /* ── 내 문제 넣기: 한 화면. 글 → 감지 줄 → 두 칸(문제 | 입출력 예) → 등록 ── */
 #view-new { max-width: 1080px; }
 #new-text { resize: vertical; }
+.text-row { display: grid; }
+.text-row.with-originals { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+.text-row.with-originals #new-text { min-height: 420px; }
+.originals { position: relative; display: grid; gap: 12px; max-height: 420px; padding: 10px; overflow: auto; border-radius: var(--r-md); background: var(--surface); box-shadow: var(--shadow-line); }
+.orig-page { margin: 0; border-radius: var(--r-sm); transition: box-shadow 0.2s; }
+.orig-page:focus { outline: none; }
+.orig-page:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.orig-page figcaption { margin-bottom: 4px; font-size: 12px; color: var(--muted); }
+.orig-page img { display: block; width: 100%; height: auto; border-radius: var(--r-sm); }
+.orig-page.flash { box-shadow: 0 0 0 3px var(--accent); }
+@media (max-width: 960px) { .text-row.with-originals { grid-template-columns: minmax(0, 1fr); } .text-row.with-originals #new-text { min-height: 0; } }
+.made-list { display: grid; gap: 6px; margin-top: 8px; padding-left: 20px; font-size: 13px; } .made-list code { white-space: pre-wrap; overflow-wrap: anywhere; }
 #new-form.filled .drop { min-height: 40px; padding: 8px; } #new-form.filled #drop-note { display: none; } /* 글을 넣은 뒤에는 두 칸이 한 화면에 더 들어오게 */
 .detect-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 9px 14px; border-radius: var(--r-md); background: var(--fill); font-size: 14px; line-height: 1.5; }
 .detect-line.warn { background: var(--warning-soft); } .detect-line.warn #detect-text { color: var(--warning); }
@@ -1011,7 +1026,8 @@ a.lv.done:hover { background: var(--lvc); color: var(--on-lv); filter: brightnes
 .more-menu .code-tools { padding-bottom: 4px; margin-bottom: 2px; border-bottom: 1px solid var(--line); }
 .more-menu .btn { justify-content: flex-start; width: 100%; color: var(--text); }
 .more-menu .confirm { flex-wrap: wrap; row-gap: 6px; padding: 4px 6px; max-width: 260px; } .more-menu .confirm > span { flex-basis: 100%; } .more-menu .confirm .btn { width: auto; } /* 처음부터의 물음은 그 단추 자리에서 */
-.check-line { flex: none; display: flex; align-items: center; gap: 8px; margin: 0 16px 6px; padding: 6px 10px; border-radius: var(--r-md); background: var(--fill); font-size: 13px; line-height: 1.5; }
+.check-line { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 16px 6px; padding: 6px 10px; border-radius: var(--r-md); background: var(--fill); font-size: 13px; line-height: 1.5; }
+.check-doubts { flex-basis: 100%; margin: 0; padding-left: 18px; list-style: disc; font-size: 12.5px; color: var(--muted); }
 .steps .step-do { color: var(--accent-text); }
 #way-title { font-size: 14px; font-weight: 650; color: var(--text); }
 .head-tools { display: inline-flex; gap: 2px; margin-left: auto; }

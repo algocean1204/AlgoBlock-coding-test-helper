@@ -36,8 +36,9 @@ class ClaudeCli:
         return next((cli for cli, words in (("opus", ("opus", "-sol")), ("sonnet", ("sonnet", "-terra"))) if any(word in model for word in words)), "haiku")
 
     def run(self, task, messages, schema, images=None, params=None):
-        if images:  # 이 연결은 그림을 넘기지 못한다. 글만 보내면 모델이 보지 못한 그림을 설명하는 글이 문제 글이 된다(읽기는 기기의 글자 읽기로 넘어간다)
+        if images and str(task or "").startswith("ingest."):  # 이 연결은 그림을 넘기지 못한다. 글만 보내면 모델이 보지 못한 그림을 설명하는 글이 문제 글이 된다(읽기는 기기의 글자 읽기로 넘어간다)
             raise LlmFailed("이 연결은 그림을 넘기지 못합니다.")
+        # 풀이 준비(plan.*)에 붙는 문제 그림은 덤이다: 그림 없이 글만으로 푼다
         system = "\n".join(m["content"] for m in messages if m.get("role") == "system")
         user = "\n\n".join(m["content"] for m in messages if m.get("role") != "system")
         if schema is not None:

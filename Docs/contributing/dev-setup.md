@@ -50,7 +50,7 @@ cd app && uv run --no-project --python 3.12 --with langgraph --with pywebview py
 | `ALGOBLOCK_EMBED_DIR` | 아래 순서 참고 | 임베딩 모델 폴더 |
 | `ALGOBLOCK_LLM_AUTH_DIR` | `<데이터 폴더>/auth` | ChatGPT 로그인 토큰 폴더 |
 | `ALGOBLOCK_LLM_USAGE_LOG` | `<데이터 폴더>/usage.jsonl` | 모델 사용량 기록 파일 |
-| `ALGOBLOCK_LLM_TIMEOUT` | `60` | 모델 응답 제한 시간(초) |
+| `ALGOBLOCK_LLM_TIMEOUT` | `60` | 모델 응답 제한 시간(초). 풀이 준비의 코드 쓰기 호출은 이 값과 480 가운데 큰 값 |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` | 없음 | 모델 키. 화면에서 넣을 수도 있다 |
 
 `ALGOBLOCK_LLM_PROVIDER`, `ALGOBLOCK_LLM_MODEL`, `ALGOBLOCK_THEME_<과정>`과 키를 읽는 순서는 [AI 연결](../guide/connect-ai.md)에서 다룬다.

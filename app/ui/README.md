@@ -92,6 +92,7 @@ GET
 | --- | --- |
 | `/`, `/index.html`, `/app.css`, `/app.js`, `/highlight.js`, `/icon.svg`, `/favicon.svg`, `/tour-demos.js`, `/tour-demos.css`, `/PretendardVariable.woff2` | 정적 파일 |
 | `/asset/<문제 id>/<번호>` | 등록할 때 올린 원본. 등록한 문제만 된다. `X-Content-Type-Options: nosniff` |
+| `/figure/<문제 id>/<번호>` | 문제 글의 그림(`![그림 n](fig:n)`). 등록·수정 때 화면이 원본 이미지에서 잘라 보낸 PNG. 등록한 문제만 된다. `X-Content-Type-Options: nosniff` |
 
 POST, 문제와 무관한 것 16개
 
@@ -102,7 +103,8 @@ POST, 문제와 무관한 것 16개
 | `/api/problems/new` | 문제 등록 |
 | `/api/problems/edit` | 등록한 문제 고치기 |
 | `/api/problems/delete` | 등록한 문제와 그 기록 지우기 |
-| `/api/problems/read` | 올린 파일에서 글 읽기(저장하지 않는다) |
+| `/api/figures/fetch` | 붙여 넣은 웹 글의 그림 주소 하나를 받아 데이터 URL로 준다(저장하지 않는다). http·https의 인터넷 주소만, 10초·8MB·넘겨주기 3번까지, png·jpeg·gif·webp만. 자세한 검사는 `Docs/architecture/security.md` |
+| `/api/problems/read` | 올린 파일에서 글 읽기(저장하지 않는다). 이미지에 그림이 있으면 `figures`([{n, page, box}]: 올린 이미지 가운데 몇째 장의 어느 자리인지, 0~1000 좌표)를 함께 준다 |
 | `/api/problems/cases` | 입출력 예 표나 예제 구역에서 케이스 찾기(모델 0회) |
 | `/api/problems/detect` | 붙여 넣은 글에서 방식·예시·제목·수 범위·줄마다의 구역 찾기(저장하지 않는다). `fast: true`면 규칙만(모델 0회), 아니면 연결돼 있을 때 문제 나누기 모델로 보탠다(1~2회. 공급자 연결은 모양이 깨진 답을 한 번 더 요청한다). `touched`로 보낸 칸은 덮지 않고 `suggest`에 싣는다 |
 | `/api/problems/prepare` | 문제 글로 보이지 않아 미뤄 둔 등록 문제의 준비를 시작한다 |
@@ -166,7 +168,7 @@ POST, 문제 하나에 대한 것 19개. 본문에 `id`가 필요하다.
 | `ALGOBLOCK_LLM_PROVIDER` | 공급자 강제(`claude`, `chatgpt`, `openai`) | 없음 |
 | `ALGOBLOCK_LLM_MODEL` | 모든 과정을 한 모델로 쓴다(개발·측정용) | 없음 |
 | `ALGOBLOCK_THEME_<과정>` | `모델:정도`로 과정 하나를 정한다(측정용. 예전 이름 `INGEST`는 문제 넣기 세 과정, `EXPLAIN`은 해설·피드백) | 없음 |
-| `ALGOBLOCK_LLM_TIMEOUT` | 모델 응답 제한(초) | 60 |
+| `ALGOBLOCK_LLM_TIMEOUT` | 모델 응답 제한(초). 풀이 준비의 코드 쓰기 호출은 이 값과 480 가운데 큰 값 | 60 |
 | `ALGOBLOCK_LLM_AUTH_DIR` | 로그인 토큰 폴더 | 데이터 폴더의 `auth` |
 | `ALGOBLOCK_LLM_USAGE_LOG` | 모델 호출마다 토큰 수 한 줄을 적는 파일(글과 키는 적지 않는다) | 데이터 폴더의 `usage.jsonl` |
 

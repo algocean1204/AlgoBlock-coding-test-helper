@@ -41,6 +41,8 @@ class LlmTest(unittest.TestCase):
                           (LlmFailed("공급자 오류(500)"), "llm_failed"), (LlmTimeout("60초를 넘겼습니다."), "llm_timeout")):
             self.assertEqual(llm_error(exc).code, code)
         self.assertEqual((STATUS["llm_auth_failed"], STATUS["llm_rate_limited"]), (401, 429))
+        self.assertEqual([llm_error(LlmTimeout(said)).message for said in ("60초를 넘겼습니다.", "300초를 넘겼습니다.", "늦음")],
+                         ["60초를 넘겼어요.", "300초를 넘겼어요.", "60초를 넘겼어요."])  # 연결이 실은 실제 제한 시간을 쓴다
         self.assertEqual(llm_error(LlmFailed("공급자 오류(429)")).message, "모델 사용 한도에 걸렸어요. 잠시 뒤에 다시 해 주세요.")
         self.assertEqual(llm_error(LlmFailed("ChatGPT 사용 한도에 걸렸어요.(429)")).message, "ChatGPT 사용 한도에 걸렸어요.")  # 공급자 경로가 실은 안내
 

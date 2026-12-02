@@ -8,7 +8,7 @@ import base64
 import os
 
 from app.llm.errors import LlmFailed, LlmNotConfigured
-from app.llm.parts import cache_split
+from app.llm.parts import cache_split, media_type
 from app.llm.wire import post_json
 
 URL = "https://api.anthropic.com/v1/messages"
@@ -42,6 +42,7 @@ def complete(model: str, messages: list[dict], *, images=None, params: dict | No
             "Content-Type": "application/json",
         },
         body,
+        timeout=params.get("timeout"),
     )
     if payload.get("stop_reason") in ("refusal", "max_tokens") and want >= SHORT:
         raise LlmFailed("모델이 답을 끝내지 못했습니다.")  # 잘린 JSON을 모양 오류로 넘기지 않는다
@@ -79,7 +80,7 @@ def _split(messages: list[dict], images, cache_at=None) -> tuple[str, list[dict]
                     "type": "image",
                     "source": {
                         "type": "base64",
-                        "media_type": "image/png",
+                        "media_type": media_type(image),
                         "data": image if isinstance(image, str) else base64.b64encode(image).decode("ascii"),
                     },
                 }

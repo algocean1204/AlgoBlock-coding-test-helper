@@ -11,6 +11,8 @@ from functools import cache
 from langgraph.graph import END, START, StateGraph
 
 from .nodes import join_text, merge, read_ocr, split_files, transcribe
+from .figures import mark_page
+from .tables import vote_tables
 from .transcribe import transcribe_page
 from .state import IngestState
 
@@ -50,9 +52,14 @@ def read_pages(text: str | None, files: list[tuple[str, bytes]]) -> dict:
 def reread(done: dict, index: int) -> str:
     """AI가 읽은 장 하나를 한 번 더 읽어(모델 1회) 그 장의 글을 바꾸고 다시 잇는다. 바뀐 본문을 돌려준다(done도 바꾼다). 실패하면 IngestError."""
     parts = list(done["parts"])
-    parts[index] = transcribe_page(index + 1, done["pages"][index])
+    text, boxes = transcribe_page(index + 1, done["pages"][index])
+    text, doubts = vote_tables(index + 1, done["pages"][index], text)
+    parts[index], figures = mark_page(index, text, boxes)
     done["parts"] = parts
-    done["body"] = merge(IngestState(text=done["text"], parts=parts))["body"]
+    done["table_doubts"] = [d for d in done.get("table_doubts") or [] if d["page"] != index] + doubts  # 다시 읽은 장의 표 의심만 바꾼다
+    done["page_figures"] = [f for f in done.get("page_figures") or [] if f["page"] != index] + figures  # 다시 읽은 장의 그림 자리만 바꾼다
+    merged = merge(IngestState(text=done["text"], parts=parts, page_figures=done["page_figures"]))
+    done["body"], done["figures"] = merged["body"], merged["figures"]
     return done["body"]
 
 

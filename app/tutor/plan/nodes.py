@@ -7,6 +7,7 @@
 import os
 import sys
 from dataclasses import replace
+from pathlib import Path
 
 from ..common.assess import assess_node, pick_strategy_node
 from ..common.solution import entry_params, frame_flags, solution_of
@@ -14,7 +15,7 @@ from ..common.talk_prompts import weak_pitfalls
 from ..common.talk_rules import UNRUN_FIX, unrun_why
 from ..debug.rules import error_tail, symptom
 from ..knowledge.ontology import SKILLS, known_patterns, known_skills, known_techniques, pattern_context, size_rule, skill_name
-from ..llm import LlmError, llm, model_name, themes
+from ..llm import LlmError, LlmTimeout, llm, model_name, themes
 from ..output_check.nodes import strip_fence
 from ..state import Abstract, BlockPlan, CaseMaker, DraftedBlocks, ErrorInfo, LabeledSolved, MainState, MendedHints, Solution, Solved, Written
 from .prompts import abstract_text, brute_messages, draft_messages, gate_messages, hint_messages, maker_messages, solve_messages, solved_schema
@@ -45,7 +46,7 @@ def facts(state: MainState):
     return state.get("abstract") or state["ctx"]
 
 
-SOLVE_TRIES = 3  # 처음 한 번 + 채점에서 틀리거나 머리가 시작 코드와 다르면 두 번 더
+SOLVE_TRIES = 3  # 처음 한 번 + 채점에서 틀리거나, 머리가 시작 코드와 다르거나, 답이 잘리거나 시간을 넘기면 두 번 더
 HEAD_DIFFERS = "진입 함수 머리가 시작 코드와 다름"  # 끝내 다르면 예시를 통과하지 못한 가이드로 둔다(채점 결과 자리에 적힌다)
 # 풀이 코드를 고쳐 다시 쓸 수 있는 결과(사용자 코드 탓의 채점 + 진입 함수 없음 + 머리 불일치). 그 밖(도구·케이스 없음, 인자 형 미지원)은 다시 써도 채점되지 않는다
 REWRITABLE = ("failed", "timeout", "compile_error", "runtime_error", "entry_missing", HEAD_DIFFERS)
@@ -55,6 +56,21 @@ def verified_by(report: dict | None) -> bool | None:
     """채점 결과로 본 풀이 가이드의 확인: 통과(True), 통과하지 못함(False), 채점하지 못함(None. 도구·케이스가 없거나 인자 형을 다루지 못함)."""
     status = (report or {}).get("status")
     return True if status == "passed" else False if status in REWRITABLE else None
+
+
+def figure_images(ctx) -> tuple[list[bytes], list[str]]:
+    """문제 글의 그림(서버가 shape로 준 PNG 경로 <n>.png)을 글에 나온 차례로: (이미지들, 그림 번호들). 읽지 못한 파일은 뺀다(번호도 함께)."""
+    images, labels = [], []
+    for path in ctx.figures:
+        try:
+            images.append(Path(path).read_bytes())
+        except OSError:
+            continue
+        labels.append(Path(path).stem)
+    return images, labels
+
+
+UNFINISHED = "답을 끝내지 못했"  # 연결이 답이 잘렸을 때(max_tokens) 내는 글("모델이 답을 끝내지 못했습니다.")
 
 
 def head_differs(state: MainState, code: str) -> bool:
@@ -73,6 +89,8 @@ def solve(state: MainState, config) -> dict:
     모델이 실패하면 가이드 없이 간다(블록은 예전 방식으로 짠다).
     사용자 방법 따르기에서 그 방법으로 못 풀면(followed=false, 또는 채점 실패) 지금 계획을 지킨다.
     채점에서 틀리면 한 급 올려 다시 푼다(작음 → 가운데 → 큼. 과정의 급이 이미 가운데 이상이면 첫 다시 풀기는 그 급 그대로). 쓴 급은 대조 결과(tiers)에 남는다.
+    호출이 답을 끝내지 못했거나 시간을 넘겼을 때도(어려운 문제) 큰 급이 아니면 같은 차례로 한 급 올려 다시 푼다. 그 밖의 실패나 큰 급의 실패는
+    앞서 얻은 풀이가 있으면 시도를 다 쓴 것처럼 그 풀이로 가고(사용자 방법 따르기면 지금 계획을 지킨다), 없으면 가이드 없이 간다.
     """
     ctx, strategy = state["ctx"], state.get("strategy") or "fresh"
     if ctx.canonical is not None and strategy in ("fresh", "canonical"):
@@ -87,12 +105,19 @@ def solve(state: MainState, config) -> dict:
         return _given_guide(state, fixed, check)
     first = themes.chosen("guide")[0]  # 처음 풀이를 쓴 급(풀이 가이드 과정)
     retry, got, report, tiers, up = "", None, None, [], iter(("middle", "large"))
-    used, model = first, model_name()
+    used, model, (images, labels) = first, model_name(), figure_images(ctx)
     for _ in range(SOLVE_TRIES):
         try:
-            got: Solved = llm(model).use(solve_messages(state, retry), solved_schema(state), task="plan.solve")
-        except LlmError:
-            return {}
+            got: Solved = llm(model).use(solve_messages(state, retry, figures=labels), solved_schema(state), task="plan.solve", images=images)
+        except LlmError as exc:
+            if used != "large" and (isinstance(exc, LlmTimeout) or UNFINISHED in str(exc)):  # 생각하다 답 길이를 다 썼거나 시간을 넘겼다(어려운 문제): 한 급 올려 다시 푼다
+                used, model = climb(next(up, "large"), first)
+                continue
+            if got is None:  # 얻은 풀이가 없다: 가이드 없이 간다
+                return {}
+            if strategy == "follow":
+                return {"replanned": "rejected", "result": None}
+            break  # 앞서 얻은 풀이(예시를 넘지 못한 것)로 간다. 시도를 다 쓴 것과 같다
         tiers.append(used)
         code = strip_fence(got.code or "").strip("\n")
         got = replace(got, code=code)
@@ -109,7 +134,7 @@ def solve(state: MainState, config) -> dict:
     else:
         if strategy == "follow":
             return {"replanned": "rejected", "result": None}  # 사용자 방법으로는 통과하는 코드를 못 썼다
-    if not got.code.strip() or not got.approach.strip():
+    if got is None or not got.code.strip() or not got.approach.strip():
         return {}
     crossed = ""
     if cross is not None and check is not None and strategy in ("fresh", "canonical") and cross.mode(ctx.problem_id):
@@ -163,6 +188,7 @@ def cross_check(state: MainState, got: Solved, passed: bool | None, report: dict
     (다시 받지 못했거나 그 대조가 입력을 못 만들었으면 앞 결과를 쓴다). 결과의 counts(종류별 숨은 케이스 수)와 indistinct도 남긴다.
     풀이 가이드 과정을 가운데 급 이상으로 골랐으면 첫 다시 풀기는 그 급 그대로다. 결과의 tiers는 처음 풀이부터 실제로 쓴 급의 차례다
     (tiers: 풀이 가이드가 예시를 맞히려고 쓴 급들. 없으면 과정의 급 하나로 적는다).
+    예시를 끝내 통과하지 못했으면 examples_failed를 단다(받는 쪽이 원본에서 예시를 다시 읽어 견줄 수 있다).
     결과(검증, 쓴 호출 수와 급, 확인이 필요한 곳)는 cross.done으로 남긴다. 고른 풀이와 검증(all·examples·none)을 돌려준다."""
     pid = state["ctx"].problem_id
     first = themes.chosen("guide")[0]  # 처음 풀이를 쓴 급(풀이 가이드 과정)
@@ -173,17 +199,17 @@ def cross_check(state: MainState, got: Solved, passed: bool | None, report: dict
         cross.done(pid, verdict)
         return got, verdict["verified"]
     if not passed:  # 사용자가 넣은 기대 결과를 믿는다: 끝내 맞지 않은 예시는 문제를 잘못 읽었을 수 있다
-        verdict.update(why="AI가 쓴 풀이가 공개 예시를 통과하지 못했어요. 예시의 기대 결과가 맞는지 확인해 주세요."
+        verdict.update(examples_failed=True, why="AI가 쓴 풀이가 공개 예시를 통과하지 못했어요. 예시의 기대 결과가 맞는지 확인해 주세요."
                        + (" 입력의 줄 나눔(한 줄에 들어갈 값이 여러 줄로 나뉘었거나 빈 줄이 끼었는지)도 문제 글의 입력 형식과 같은지 봐 주세요." if state["ctx"].mode == "program" else ""), doubts=[
             {"where": f"예시 {row['id']}", "note": "기대 결과와 풀이가 맞지 않음"} for row in (report or {}).get("cases") or []
             if row.get("kind", "example") == "example" and row.get("status") != "passed"])
         cross.done(pid, verdict)
         return got, verdict["verified"]
-    mode, text = cross.mode(pid), state["ctx"].problem_text
+    mode, text, (images, labels) = cross.mode(pid), state["ctx"].problem_text, figure_images(state["ctx"])
     try:
-        brute: Written = llm(model_name()).use(brute_messages(text, mode), Written, task="plan.brute")
+        brute: Written = llm(model_name()).use(brute_messages(text, mode, labels), Written, task="plan.brute", images=images)
         verdict["calls"] += 1
-        maker: CaseMaker = llm(model_name()).use(maker_messages(text, mode), CaseMaker, task="plan.cases")
+        maker: CaseMaker = llm(model_name()).use(maker_messages(text, mode, labels), CaseMaker, task="plan.cases", images=images)
         verdict["calls"] += 1
     except LlmError:
         verdict.update(verified="examples", why="검증용 풀이를 받지 못해 예시로만 확인했어요.")
@@ -195,7 +221,7 @@ def cross_check(state: MainState, got: Solved, passed: bool | None, report: dict
         if not remade and verdict["calls"] < EXTRA_CALLS and (found["status"] == "error" or found.get("indistinct")):
             remade = True
             try:
-                again_maker: CaseMaker = llm(climb("middle", first)[1]).use(maker_messages(text, mode), CaseMaker, task="plan.cases")
+                again_maker: CaseMaker = llm(climb("middle", first)[1]).use(maker_messages(text, mode, labels), CaseMaker, task="plan.cases", images=images)
             except LlmError:
                 again_maker = None
             if again_maker is not None:
@@ -210,7 +236,7 @@ def cross_check(state: MainState, got: Solved, passed: bool | None, report: dict
                            f"입력: {found.get('input')}", f"이 코드의 결과: {found.get('got')}", f"느린 풀이의 결과: {found.get('want')}"])
         try:
             used, model = climb(tier, first)
-            again: Solved = llm(model).use(solve_messages(state, retry), solved_schema(state), task="plan.solve")
+            again: Solved = llm(model).use(solve_messages(state, retry, figures=labels), solved_schema(state), task="plan.solve", images=images)
         except LlmError:
             break
         verdict["calls"] += 1
@@ -234,7 +260,8 @@ def _given_guide(state: MainState, fixed: dict, check) -> dict:
     code = fixed["code"].strip("\n")
     if not (fixed.get("approach") or "").strip():
         try:
-            got: Solved = llm(model_name()).use(solve_messages(state, given=code), Solved, task="plan.solve")
+            images, labels = figure_images(ctx)
+            got: Solved = llm(model_name()).use(solve_messages(state, given=code, figures=labels), Solved, task="plan.solve", images=images)
         except LlmError:
             return {}
         fixed = {"clues": got.clues, "approach": got.approach, "steps": got.steps}

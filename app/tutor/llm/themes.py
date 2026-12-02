@@ -51,7 +51,7 @@ THEMES = {
     "feedback": ("피드백", "small", "medium"),
     "debug": ("디버그 진단", "small", "medium"),
 }
-TASKS = {"ingest.outline": "split", "ingest.transcribe": "read", "plan.abstract": "guide", "plan.assess": "guide", "plan.solve": "guide", "plan.brute": "verify", "plan.cases": "guide",
+TASKS = {"ingest.outline": "split", "ingest.transcribe": "read", "ingest.tables": "read", "plan.abstract": "guide", "plan.assess": "guide", "plan.solve": "guide", "plan.brute": "verify", "plan.cases": "guide",
          "plan.gate": "blocks", "plan.draft_blocks": "blocks", "plan.hints": "blocks", "eval.judge": "blocks",
          "explain.write": "explain", "feedback.assess": "feedback", "feedback.analyze": "feedback", "debug.locate": "debug"}
 JUDGE_SUFFIX = (".judge", ".check_code")

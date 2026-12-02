@@ -1,4 +1,4 @@
-"""llm(모델).use(...) 한 번이 모델 노드 하나다. 제한 시간은 60초.
+"""llm(모델).use(...) 한 번이 모델 노드 하나다. 제한 시간은 60초(ALGOBLOCK_LLM_TIMEOUT). 풀이 준비에서 코드를 쓰는 호출(SLOW_TASKS)만 SLOW_SECONDS이고 답 길이도 SLOW_TOKENS까지다.
 
 schema가 None이면 글 모드다. JSON을 요구하지 않고 모델 글을 그대로 돌려준다.
 
@@ -18,6 +18,12 @@ from .errors import LlmFailed, LlmNotConfigured, LlmTimeout
 from .themes import pick
 
 _current: ContextVar[Any] = ContextVar("algoblock_llm", default=None)
+
+
+# 풀이 준비에서 전체 코드를 쓰는 호출. 어려운 문제에서는 60초를 넘기거나, 생각하다 답 길이(16,000토큰)를 다 써 답을 끝내지 못했다
+SLOW_TASKS = {"plan.solve", "plan.brute", "plan.cases", "plan.draft_blocks"}
+SLOW_SECONDS = 480.0  # 공급자가 스트리밍을 요구하는 길이(10분)보다 짧게. 대화 중 사용자 방법으로 다시 짜는 요청은 이만큼 기다릴 수 있다
+SLOW_TOKENS = 32000  # 생각 토큰도 답 길이에 든다. Claude 연결만 보낸다(OpenAI 연결은 답 길이 상한을 보내지 않는다)
 
 
 def timeout_seconds() -> float:
@@ -100,8 +106,9 @@ class FakeLlm:
         self.calls.append(
             {"task": task, "messages": messages, "schema": schema, "images": images, "params": params or {}}
         )
-        if self.delay > timeout_seconds():
-            raise LlmTimeout("60초를 넘겼습니다.")
+        limit = (params or {}).get("timeout") or timeout_seconds()
+        if self.delay > limit:
+            raise LlmTimeout(f"{limit:g}초를 넘겼습니다.")
         queue = self.scripts.get(task)
         if not queue:
             raise LlmFailed(f"가짜 응답 없음: {task}")
@@ -143,6 +150,9 @@ class _Using:
         if self.model and self.model != model_name():
             model = self.model  # 부르는 쪽이 모델을 직접 정했으면 그대로
         params.setdefault("effort", effort)
+        if task in SLOW_TASKS:
+            params.setdefault("timeout", max(SLOW_SECONDS, timeout_seconds()))
+            params.setdefault("max_tokens", SLOW_TOKENS)
         if self.fake is not None:
             return self.fake.run(task or model, messages, schema, images, {**params, "model": model})
         return _backend_use(model, messages, schema, task=task, images=images, **params)

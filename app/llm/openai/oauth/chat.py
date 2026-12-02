@@ -7,7 +7,7 @@ import urllib.error
 import urllib.request
 
 from app.llm import wire
-from app.llm.errors import LlmError, LlmFailed, LlmNotConfigured, LlmTimeout
+from app.llm.errors import LlmError, LlmFailed, LlmNotConfigured
 from app.llm.openai.oauth.token import RELOGIN, access_token, mark
 from app.llm.parts import responses_input
 
@@ -32,7 +32,7 @@ def complete(model: str, messages: list[dict], *, images=None, params: dict | No
     if isinstance(params.get("cache_key"), str):
         body["prompt_cache_key"] = params["cache_key"]
     headers = {"Authorization": f"Bearer {access_token()}", "Content-Type": "application/json", "Accept": "text/event-stream"}
-    return post_sse(URL, headers, body)
+    return post_sse(URL, headers, body, params.get("timeout"))
 
 
 def models() -> list[str]:
@@ -42,9 +42,9 @@ def models() -> list[str]:
             if isinstance(row, dict) and row.get("visibility") == "list" and isinstance(row.get("slug"), str)]
 
 
-def post_sse(url: str, headers: dict, body: dict) -> dict:
-    """wire 전송기가 있으면 그것을 쓴다(시험). 전송기는 dict나 SSE 글을 돌려줘도 된다. 다시 보내지 않는다."""
-    limit = wire.timeout_seconds()
+def post_sse(url: str, headers: dict, body: dict, timeout: float | None = None) -> dict:
+    """wire 전송기가 있으면 그것을 쓴다(시험). 전송기는 dict나 SSE 글을 돌려줘도 된다. 다시 보내지 않는다. timeout은 post_json과 같다."""
+    limit = wire.timeout_seconds() if timeout is None else timeout
     if wire._transport is not None:
         reply = wire._transport(url, headers, body, limit)
         return reply if isinstance(reply, dict) else read_sse(reply.splitlines())
@@ -55,10 +55,10 @@ def post_sse(url: str, headers: dict, body: dict) -> dict:
     except urllib.error.HTTPError as exc:
         raise refused(exc.code, exc.read(), exc.headers.get("x-request-id") or "") from None
     except TimeoutError as exc:
-        raise LlmTimeout("60초를 넘겼습니다.") from exc
+        raise wire.over(limit) from exc
     except urllib.error.URLError as exc:
         if "timed out" in str(exc).lower():
-            raise LlmTimeout("60초를 넘겼습니다.") from exc
+            raise wire.over(limit) from exc
         raise LlmFailed("ChatGPT에 연결하지 못했어요.") from exc
 
 
